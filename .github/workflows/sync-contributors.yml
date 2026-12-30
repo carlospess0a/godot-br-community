@@ -19,7 +19,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Resolve merged PR metadata
+        id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PR_JSON=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0] // empty' 2>/dev/null || true)
+          if [ -n "$PR_JSON" ]; then
+            {
+              echo "title<<EOF_PR_TITLE"
+              echo "$PR_JSON" | jq -r '.title // ""'
+              echo "EOF_PR_TITLE"
+              echo "author=$(echo "$PR_JSON" | jq -r '.user.login // ""')"
+            } >> "$GITHUB_OUTPUT"
+          fi
       - name: Update contributors.json from git log
+        env:
+          PR_TITLE: ${{ steps.pr.outputs.title }}
+          PR_AUTHOR: ${{ steps.pr.outputs.author }}
         run: node scripts/sync-contributors.mjs
       - name: Commit or open PR if contributors.json changed
         env:
@@ -47,6 +64,6 @@ jobs:
             gh pr create \
               --base main \
               --head "$BRANCH" \
-              --title "chore: sincronizar personagens de contribuidores" \
+              --title "[Recife] chore: sincronizar personagens de contribuidores" \
               --body "Atualiza \`public/data/contributors.json\` automaticamente a partir dos commits na \`main\`."
           fi

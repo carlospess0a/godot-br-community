@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
 import { generateBrazilMapGrid } from '../src/map/brazilMapData';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
+import { findCityInText, loadCities } from '../scripts/city-matcher.mjs';
 import {
   extractGithubHandle,
   mergeContributors,
@@ -45,8 +46,28 @@ describe('Mapa do Brasil em Pixel Art', () => {
   });
 });
 
+describe('Validação de cidade no título do PR', () => {
+  const cities = loadCities(resolve(process.cwd(), 'public/data/cities.json'));
+
+  it('reconhece cidades com ou sem acento e por id', () => {
+    expect(findCityInText('[Recife] feat: adiciona sprite', cities)?.id).toBe('recife');
+    expect(findCityInText('feat(Sao Paulo): ajusta HUD', cities)?.id).toBe('sao-paulo');
+    expect(findCityInText('fix: corrige zoom em Florianópolis', cities)?.id).toBe('florianopolis');
+    expect(findCityInText('docs(belo-horizonte): atualiza readme', cities)?.id).toBe(
+      'belo-horizonte'
+    );
+  });
+
+  it('rejeita títulos sem cidade válida ou apenas substring parcial', () => {
+    expect(findCityInText('feat: melhora performance geral', cities)).toBeNull();
+    expect(findCityInText('fix: corrige bug internatal no mapa', cities)).toBeNull();
+  });
+});
+
 describe('Sincronização de contribuidores', () => {
-  it('mantém cityId e aparência existentes e cria novos personagens a partir de commits', () => {
+  const cities = loadCities(resolve(process.cwd(), 'public/data/cities.json'));
+
+  it('mantém cityId existente e preenche automaticamente para novos commits com cidade', () => {
     const raw = readFileSync(
       resolve(process.cwd(), 'public/data/contributors.json'),
       'utf8'
@@ -54,12 +75,12 @@ describe('Sincronização de contribuidores', () => {
     const existing = JSON.parse(raw) as ContributorsFile;
 
     const fakeLog = [
-      'abc1234\t2026-12-29T23:00:00-03:00\tMaria Silva\t12345+mariadev@users.noreply.github.com\tfeat: add Recife landmark',
-      'def5678\t2026-12-29T22:00:00-03:00\tCarlos Pessoa\tcarlospess0a@users.noreply.github.com\tchore: init repo',
-      '9999999\t2026-12-29T21:00:00-03:00\tgithub-actions[bot]\t41898282+github-actions[bot]@users.noreply.github.com\tchore: sync [skip ci]',
-    ].join('\n');
+      'abc1234\x1f2026-12-29T23:00:00-03:00\x1fMaria Silva\x1f12345+mariadev@users.noreply.github.com\x1ffeat(Salvador): add landmark\x1f\x1e',
+      'def5678\x1f2026-12-29T22:00:00-03:00\x1fCarlos Pessoa\x1fcarlospess0a@users.noreply.github.com\x1fchore: init repo\x1f\x1e',
+      '9999999\x1f2026-12-29T21:00:00-03:00\x1fgithub-actions[bot]\x1f41898282+github-actions[bot]@users.noreply.github.com\x1fchore: sync [skip ci]\x1f\x1e',
+    ].join('');
 
-    const authors = parseGitLogLines(fakeLog);
+    const authors = parseGitLogLines(fakeLog, cities);
     expect(authors).toHaveLength(2);
 
     const updated = mergeContributors(existing, authors, '2026-12-29T23:30:00Z');
@@ -67,10 +88,28 @@ describe('Sincronização de contribuidores', () => {
     const maria = updated.contributors.find((c: Contributor) => c.github === 'mariadev');
 
     expect(carlos?.role).toBe('Criador & Mantenedor');
+    expect(carlos?.cityId).toBe('recife');
     expect(carlos?.appearance.hat).toBe('crown');
     expect(maria).toBeDefined();
-    expect(maria?.cityId).toBeNull();
+    expect(maria?.cityId).toBe('salvador');
     expect(maria?.commits).toBe(1);
     expect(extractGithubHandle('12345+mariadev@users.noreply.github.com')).toBe('mariadev');
+  });
+
+  it('preenche cityId a partir do PR_TITLE quando o commit individual não cita a cidade', () => {
+    const existing: ContributorsFile = {
+      updatedAt: '2026-12-29T00:00:00Z',
+      repository: 'carlospess0a/godot-br-community',
+      contributors: [],
+    };
+    const fakeLog =
+      'abc1234\x1f2026-12-29T23:00:00-03:00\x1fjoaodev\x1f77+joaodev@users.noreply.github.com\x1ffix: typo\x1f\x1e';
+    const authors = parseGitLogLines(fakeLog, cities);
+
+    const updated = mergeContributors(existing, authors, '2026-12-29T23:30:00Z', {
+      cityId: 'manaus',
+      authorLogin: 'joaodev',
+    });
+    expect(updated.contributors[0]?.cityId).toBe('manaus');
   });
 });

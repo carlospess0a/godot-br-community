@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findCityInText, loadCities } from './city-matcher.mjs';
 
 const SKINS = ['#f9d5b5', '#f1c27d', '#e0ac69', '#c68642', '#8d5524'];
 const HAIRS = ['#1f1612', '#2b1d14', '#4a3728', '#9a3412', '#d97706', '#0f172a'];
@@ -20,12 +21,14 @@ function hashString(input) {
 }
 
 export function slugify(value) {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'dev';
+  return (
+    value
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'dev'
+  );
 }
 
 export function extractGithubHandle(email, fallbackName) {
@@ -60,17 +63,25 @@ export function isBotAuthor(name, email) {
   );
 }
 
-export function parseGitLogLines(rawOutput) {
+export function parseGitLogLines(rawOutput, cities = []) {
   const authors = new Map();
-  const lines = rawOutput
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  const usesRecordSep = rawOutput.includes('\x1e') || rawOutput.includes('\x1f');
+  const records = usesRecordSep
+    ? rawOutput.split('\x1e')
+    : rawOutput.split(/\r?\n/);
 
-  for (const line of lines) {
-    const [hash, date, name, email, ...subjectParts] = line.split('\t');
-    const subject = subjectParts.join('\t').trim();
+  for (const rawRecord of records) {
+    const record = rawRecord.trim();
+    if (!record) continue;
+
+    const parts = usesRecordSep ? record.split('\x1f') : record.split('\t');
+    const [hash, date, name, email, subjectRaw = '', bodyRaw = ''] = parts;
+    const subject = subjectRaw.trim();
+    const body = bodyRaw.trim();
     if (!name || isBotAuthor(name, email ?? '')) continue;
+
+    const matchedCity =
+      cities.length > 0 ? findCityInText(`${subject}\n${body}`, cities) : null;
 
     const handle = extractGithubHandle(email ?? '', name);
     const key = (handle ?? slugify(name)).toLowerCase();
@@ -81,6 +92,7 @@ export function parseGitLogLines(rawOutput) {
         key,
         name: name.trim(),
         github: handle,
+        cityId: matchedCity?.id ?? null,
         commits: 1,
         lastCommitHash: hash,
         lastCommitDate: date,
@@ -89,13 +101,19 @@ export function parseGitLogLines(rawOutput) {
     } else {
       existing.commits += 1;
       if (!existing.github && handle) existing.github = handle;
+      if (!existing.cityId && matchedCity) existing.cityId = matchedCity.id;
     }
   }
 
   return Array.from(authors.values());
 }
 
-export function mergeContributors(existingFile, gitAuthors, nowIso = new Date().toISOString()) {
+export function mergeContributors(
+  existingFile,
+  gitAuthors,
+  nowIso = new Date().toISOString(),
+  prHint = null
+) {
   const current = Array.isArray(existingFile?.contributors) ? existingFile.contributors : [];
   const merged = current.map((c) => ({ ...c }));
 
@@ -114,20 +132,33 @@ export function mergeContributors(existingFile, gitAuthors, nowIso = new Date().
       target.lastCommitDate = author.lastCommitDate;
       target.lastCommitMessage = author.lastCommitMessage;
       if (!target.github && author.github) target.github = author.github;
+      if (!target.cityId && author.cityId) target.cityId = author.cityId;
     } else {
       merged.push({
         id: author.key,
         name: author.name,
         ...(author.github ? { github: author.github } : {}),
-        cityId: null,
+        cityId: author.cityId ?? null,
         role: 'Contribuidor',
-        bio: 'Novo personagem gerado automaticamente a partir de commit na main!',
+        bio: 'Personagem gerado automaticamente a partir de commit na main!',
         commits: author.commits,
         lastCommitHash: author.lastCommitHash,
         lastCommitDate: author.lastCommitDate,
         lastCommitMessage: author.lastCommitMessage,
         appearance: generateAppearanceFromSeed(author.key),
       });
+    }
+  }
+
+  if (prHint?.cityId && prHint?.authorLogin) {
+    const loginLower = prHint.authorLogin.toLowerCase();
+    const target = merged.find(
+      (c) =>
+        c.id.toLowerCase() === loginLower ||
+        (c.github && c.github.toLowerCase() === loginLower)
+    );
+    if (target && !target.cityId) {
+      target.cityId = prHint.cityId;
     }
   }
 
@@ -141,12 +172,13 @@ export function mergeContributors(existingFile, gitAuthors, nowIso = new Date().
 function main() {
   const dataPath = resolve(process.cwd(), 'public', 'data', 'contributors.json');
   const existing = JSON.parse(readFileSync(dataPath, 'utf8'));
+  const cities = loadCities();
 
   let rawLog = '';
   try {
     rawLog = execFileSync(
       'git',
-      ['log', '--format=%H%x09%aI%x09%an%x09%ae%x09%s'],
+      ['log', '--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%s%x1f%b%x1e'],
       { encoding: 'utf8' }
     );
   } catch {
@@ -154,13 +186,19 @@ function main() {
     return;
   }
 
-  const authors = parseGitLogLines(rawLog);
-  const updated = mergeContributors(existing, authors);
+  const prTitle = process.env.PR_TITLE ?? '';
+  const prAuthor = process.env.PR_AUTHOR ?? '';
+  const prCity = prTitle ? findCityInText(prTitle, cities) : null;
+  const prHint = prCity && prAuthor ? { cityId: prCity.id, authorLogin: prAuthor } : null;
+
+  const authors = parseGitLogLines(rawLog, cities);
+  const updated = mergeContributors(existing, authors, new Date().toISOString(), prHint);
   writeFileSync(dataPath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
   console.log(`Sincronizados ${updated.contributors.length} contribuidores.`);
 }
 
-const isEntrypoint = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const isEntrypoint =
+  process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntrypoint) {
   main();
 }

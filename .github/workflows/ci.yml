@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Validate PR title has a Brazilian city
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: node scripts/validate-pr-title.mjs
       - run: npm ci
       - run: npm test
       - run: npm run build

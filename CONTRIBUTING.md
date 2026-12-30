@@ -1,20 +1,28 @@
-# Contribuindo com o Brasil Pixel Map
+# Contribuindo com o Godot BR Community
 
 Qualquer pessoa pode abrir **Pull Requests** para contribuir com código, novas cidades, sprites em pixel art ou personalização de personagem!
+
+## Regra obrigatória do título do Pull Request
+
+**Todo Pull Request precisa incluir o nome (ou `id`) de uma cidade brasileira de `public/data/cities.json` no título.**
+
+Exemplos válidos:
+- `[Recife] feat: adiciona novo efeito de água`
+- `feat(São Paulo): melhora painel do inspetor`
+- `fix(florianopolis): corrige label no zoom`
+
+O CI valida automaticamente o título do PR via `scripts/validate-pr-title.mjs`.
 
 ## Regras da Branch `main`
 
 - **Pull Requests liberados**: faça um fork do repositório, crie uma branch e abra um PR para `main`.
 - **Merge restrito**: somente o mantenedor (`@carlospess0a`, definido em `.github/CODEOWNERS`) pode aprovar e realizar o merge na `main`.
-- **CI obrigatório**: todo PR precisa passar nos testes (`npm test`) e build (`npm run build`).
+- **CI obrigatório**: todo PR precisa passar na validação do título, nos testes (`npm test`) e no build (`npm run build`).
 
 ## Como funciona seu personagem no mapa
 
-1. Quando seu commit entra na `main`, a GitHub Action **Sync Contributors** lê o histórico do Git e cria automaticamente seu personagem em `public/data/contributors.json` (com `cityId: null` até que sua cidade seja definida).
-2. Você também pode editar sua entrada em `public/data/contributors.json` no próprio PR para personalizar:
-   - `cityId`: escolha um `id` listado em `public/data/cities.json` (ou adicione sua cidade lá com `lat` e `lon` reais!).
-   - `bio`: sua frase no inspetor do mapa.
-   - `appearance`: cores (`skin`, `hair`, `shirt`, `pants`, `accent`) e chapéu (`none`, `cap`, `beanie`, `headband`, `straw`, `crown`).
+1. Quando seu PR entra na `main`, a GitHub Action **Sync Contributors** lê o commit / título do PR, cria seu personagem em `public/data/contributors.json` e **preenche automaticamente seu `cityId`** com a cidade informada!
+2. Se quiser, você também pode editar sua entrada em `public/data/contributors.json` no PR para personalizar `bio` e `appearance` (`skin`, `hair`, `shirt`, `pants`, `accent`, `hat`).
 
 ## Rodando localmente
 
