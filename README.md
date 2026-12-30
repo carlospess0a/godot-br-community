@@ -1,4 +1,4 @@
-# Brasil Pixel Map
+# Godot BR Community — Brasil Pixel Map
 
 Um jogo/diorama interativo open source totalmente em **pixel art**, começando pelo **mapa do Brasil** com seus 6 biomas (Amazônia, Caatinga, Cerrado, Mata Atlântica, Pantanal e Pampa), principais rios, capitais e cidades.
 

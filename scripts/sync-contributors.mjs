@@ -133,7 +133,7 @@ export function mergeContributors(existingFile, gitAuthors, nowIso = new Date().
 
   return {
     updatedAt: nowIso,
-    repository: existingFile?.repository ?? 'carlospess0a/brasil-pixel-map',
+    repository: existingFile?.repository ?? 'carlospess0a/godot-br-community',
     contributors: merged,
   };
 }

@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   sync:
@@ -20,12 +21,32 @@ jobs:
           node-version: 22
       - name: Update contributors.json from git log
         run: node scripts/sync-contributors.mjs
-      - name: Commit updated contributors if changed
+      - name: Commit or open PR if contributors.json changed
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ! git diff --quiet public/data/contributors.json; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add public/data/contributors.json
-            git commit -m "chore: sync contributors pixel characters [skip ci]"
-            git push
+          if git diff --quiet public/data/contributors.json; then
+            echo "No contributor changes."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/contributors.json
+          git commit -m "chore: sync contributors pixel characters [skip ci]"
+
+          if git push origin HEAD:main 2>/dev/null; then
+            exit 0
+          fi
+
+          BRANCH="chore/sync-contributors"
+          git branch -f "$BRANCH" HEAD
+          git push -f origin "$BRANCH"
+
+          if ! gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -q .; then
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore: sincronizar personagens de contribuidores" \
+              --body "Atualiza \`public/data/contributors.json\` automaticamente a partir dos commits na \`main\`."
           fi
