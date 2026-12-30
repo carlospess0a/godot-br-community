@@ -31,14 +31,10 @@ export function slugify(value) {
   );
 }
 
-export function extractGithubHandle(email, fallbackName) {
+export function extractGithubHandle(email) {
   if (!email) return undefined;
   const noreplyMatch = email.match(/^(?:\d+\+)?([a-zA-Z0-9-]+)@users\.noreply\.github\.com$/);
-  if (noreplyMatch) return noreplyMatch[1];
-  if (fallbackName && /^[a-zA-Z0-9-]+$/.test(fallbackName)) {
-    return fallbackName;
-  }
-  return undefined;
+  return noreplyMatch ? noreplyMatch[1] : undefined;
 }
 
 export function generateAppearanceFromSeed(seedText) {
@@ -63,6 +59,14 @@ export function isBotAuthor(name, email) {
   );
 }
 
+export function isSyncAutomationCommit(subject) {
+  if (!subject) return false;
+  return (
+    subject.includes('[skip ci]') ||
+    /^Merge pull request #\d+ from .*chore\/sync-contributors/.test(subject)
+  );
+}
+
 export function parseGitLogLines(rawOutput, cities = []) {
   const authors = new Map();
   const usesRecordSep = rawOutput.includes('\x1e') || rawOutput.includes('\x1f');
@@ -78,12 +82,12 @@ export function parseGitLogLines(rawOutput, cities = []) {
     const [hash, date, name, email, subjectRaw = '', bodyRaw = ''] = parts;
     const subject = subjectRaw.trim();
     const body = bodyRaw.trim();
-    if (!name || isBotAuthor(name, email ?? '')) continue;
+    if (!name || isBotAuthor(name, email ?? '') || isSyncAutomationCommit(subject)) continue;
 
     const matchedCity =
       cities.length > 0 ? findCityInText(`${subject}\n${body}`, cities) : null;
 
-    const handle = extractGithubHandle(email ?? '', name);
+    const handle = extractGithubHandle(email ?? '');
     const key = (handle ?? slugify(name)).toLowerCase();
     const existing = authors.get(key);
 

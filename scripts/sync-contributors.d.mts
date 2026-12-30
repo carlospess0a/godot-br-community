@@ -18,9 +18,10 @@ export interface PrHint {
 }
 
 export function slugify(value: string): string;
-export function extractGithubHandle(email?: string, fallbackName?: string): string | undefined;
+export function extractGithubHandle(email?: string): string | undefined;
 export function generateAppearanceFromSeed(seedText: string): ContributorAppearance;
 export function isBotAuthor(name: string, email: string): boolean;
+export function isSyncAutomationCommit(subject: string): boolean;
 export function parseGitLogLines(
   rawOutput: string,
   cities?: CityMatcherRecord[]

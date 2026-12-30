@@ -115,6 +115,19 @@ describe('Sincronização de contribuidores', () => {
     });
     expect(updated.contributors[0]?.cityId).toBe('manaus');
   });
+
+  it('ignora merges de chore/sync-contributors e não infere handle github pelo nome', () => {
+    const fakeLog = [
+      'f625d4d\x1f2026-12-29T23:37:59-03:00\x1fCarlos\x1fpessoacarlos98@gmail.com\x1fMerge pull request #1 from carlospess0a/chore/sync-contributors\x1f\x1e',
+      'abc1234\x1f2026-12-29T23:00:00-03:00\x1fMaria\x1fmaria@example.com\x1ffeat(Recife): ajuste\x1f\x1e',
+    ].join('');
+
+    const authors = parseGitLogLines(fakeLog, cities);
+    expect(authors).toHaveLength(1);
+    expect(authors[0]?.name).toBe('Maria');
+    expect(authors[0]?.github).toBeUndefined();
+    expect(extractGithubHandle('pessoacarlos98@gmail.com')).toBeUndefined();
+  });
 });
 
 describe('Ranking de commits', () => {
