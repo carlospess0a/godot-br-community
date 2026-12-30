@@ -37,7 +37,7 @@ jobs:
               echo "author=$(echo "$PR_JSON" | jq -r '.user.login // ""')"
             } >> "$GITHUB_OUTPUT"
           fi
-      - name: Update contributors.json from git log
+      - name: Update data/contributors.json from git log
         env:
           PR_TITLE: ${{ steps.pr.outputs.title }}
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
@@ -46,14 +46,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if git diff --quiet public/data/contributors.json; then
+          if git diff --quiet data/contributors.json; then
             echo "No contributor changes."
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add public/data/contributors.json
+          git add data/contributors.json
           git commit -m "chore: sync contributors pixel characters [skip ci]"
 
           if git push origin HEAD:main 2>/dev/null; then
@@ -69,5 +69,5 @@ jobs:
               --base main \
               --head "$BRANCH" \
               --title "[Recife] chore: sincronizar personagens de contribuidores" \
-              --body "Atualiza \`public/data/contributors.json\` automaticamente a partir dos commits na \`main\`."
+              --body "Atualiza \`data/contributors.json\` automaticamente a partir dos commits na \`main\`."
           fi

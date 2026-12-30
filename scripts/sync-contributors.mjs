@@ -174,7 +174,7 @@ export function mergeContributors(
 }
 
 function main() {
-  const dataPath = resolve(process.cwd(), 'public', 'data', 'contributors.json');
+  const dataPath = resolve(process.cwd(), 'data', 'contributors.json');
   const existing = JSON.parse(readFileSync(dataPath, 'utf8'));
   const cities = loadCities();
 

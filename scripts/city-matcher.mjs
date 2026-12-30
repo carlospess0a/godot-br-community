@@ -9,7 +9,7 @@ export function normalizeText(value) {
     .trim();
 }
 
-export function loadCities(citiesPath = resolve(process.cwd(), 'public', 'data', 'cities.json')) {
+export function loadCities(citiesPath = resolve(process.cwd(), 'data', 'cities.json')) {
   const raw = readFileSync(citiesPath, 'utf8');
   const parsed = JSON.parse(raw);
   return Array.isArray(parsed?.cities) ? parsed.cities : [];

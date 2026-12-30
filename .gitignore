@@ -1,8 +1,15 @@
-node_modules/
-dist/
-.vite/
+# Godot 4+ specific ignores
+.godot/
+build/
+*.translation
+
+# Mono / C# (if ever enabled)
+.mono/
+data_*/
+mono_crash.*.json
+
+# Environment & OS
 .env
 .env.*
-!.env.example
 *.local
 .DS_Store

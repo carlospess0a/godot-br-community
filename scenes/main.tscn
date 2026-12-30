@@ -1,0 +1,20 @@
+[gd_scene load_steps=5 format=3 uid="uid://godotbrcommunitymain"]
+
+[ext_resource type="Script" path="res://scripts/gd/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/gd/map_world.gd" id="2_map"]
+[ext_resource type="Script" path="res://scripts/gd/diorama_camera.gd" id="3_cam"]
+[ext_resource type="Script" path="res://scripts/gd/supabase_client.gd" id="4_sb"]
+
+[node name="Main" type="Node2D"]
+script = ExtResource("1_main")
+
+[node name="MapWorld" type="Node2D" parent="."]
+script = ExtResource("2_map")
+
+[node name="DioramaCamera" type="Camera2D" parent="."]
+script = ExtResource("3_cam")
+
+[node name="SupabaseClient" type="Node" parent="."]
+script = ExtResource("4_sb")
+
+[node name="UILayer" type="CanvasLayer" parent="."]

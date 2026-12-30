@@ -8,7 +8,7 @@ if (!matched) {
   console.error('❌ Título do Pull Request inválido!');
   console.error(`Título recebido: "${prTitle}"`);
   console.error(
-    'É obrigatório incluir o nome de uma cidade válida de public/data/cities.json no título do PR.'
+    'É obrigatório incluir o nome de uma cidade válida de data/cities.json no título do PR.'
   );
   console.error('Exemplos: "feat(Recife): adiciona novo sprite" ou "[São Paulo] fix: ajuste no mapa"');
   process.exit(1);
