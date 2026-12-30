@@ -12,6 +12,8 @@ var weather_by_city := {}
 var _cities: Array = []
 var _http: HTTPRequest = null
 var _timer := 0.0
+var _in_flight := false
+var _pending_refetch := false
 
 
 func _ready() -> void:
@@ -33,22 +35,30 @@ func _process(delta: float) -> void:
 func setup_cities(cities: Array) -> void:
 	_cities = cities.duplicate()
 	_timer = 0.0
-	if not _cities.is_empty():
+	if _cities.is_empty():
+		return
+	if _in_flight:
+		_pending_refetch = true
+	else:
 		fetch_weather()
 
 
 func fetch_weather() -> void:
-	if _http == null or _cities.is_empty():
+	if _http == null or _cities.is_empty() or _in_flight:
 		return
 	if _http.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		_pending_refetch = true
 		return
 
 	var url := build_forecast_url(_cities)
 	if url.is_empty():
 		return
+	_in_flight = true
+	_pending_refetch = false
 	if not _http.request_completed.is_connected(_on_weather_response):
 		_http.request_completed.connect(_on_weather_response, CONNECT_ONE_SHOT)
-	_http.request(url, PackedStringArray(), HTTPClient.METHOD_GET)
+	if _http.request(url, PackedStringArray(), HTTPClient.METHOD_GET) != OK:
+		_in_flight = false
 
 
 static func build_forecast_url(cities: Array) -> String:
@@ -137,13 +147,15 @@ static func parse_open_meteo_response(cities: Array, parsed: Variant) -> Diction
 
 
 func _on_weather_response(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	if code < 200 or code >= 300 or body.is_empty():
-		return
-	var text := body.get_string_from_utf8().strip_edges()
-	if text.is_empty():
-		return
-	var parsed: Variant = JSON.parse_string(text)
-	var next := parse_open_meteo_response(_cities, parsed)
-	if not next.is_empty():
-		weather_by_city = next
-		weather_updated.emit(weather_by_city)
+	_in_flight = false
+	if code >= 200 and code < 300 and not body.is_empty():
+		var text := body.get_string_from_utf8().strip_edges()
+		if not text.is_empty():
+			var parsed: Variant = JSON.parse_string(text)
+			var next := parse_open_meteo_response(_cities, parsed)
+			if not next.is_empty():
+				weather_by_city = next
+				weather_updated.emit(weather_by_city)
+	if _pending_refetch:
+		_pending_refetch = false
+		call_deferred("fetch_weather")

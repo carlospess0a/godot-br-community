@@ -40,6 +40,9 @@ var _http_profiles: HTTPRequest = null
 var _http_cities: HTTPRequest = null
 var _http_github: HTTPRequest = null
 var _is_refreshing := false
+var _profiles_in_flight := false
+var _cities_in_flight := false
+var _github_in_flight := false
 var _refresh_waiters: Array[Callable] = []
 
 var _ws := WebSocketPeer.new()
@@ -138,7 +141,7 @@ func sign_out() -> void:
 
 
 func fetch_all_profiles() -> void:
-	if _http_profiles == null:
+	if _http_profiles == null or _profiles_in_flight:
 		return
 	if _http_profiles.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
@@ -146,12 +149,15 @@ func fetch_all_profiles() -> void:
 	var headers := PackedStringArray([
 		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
 	])
-	_http_profiles.request_completed.connect(_on_profiles_fetched, CONNECT_ONE_SHOT)
-	_http_profiles.request(url, headers, HTTPClient.METHOD_GET)
+	_profiles_in_flight = true
+	if not _http_profiles.request_completed.is_connected(_on_profiles_fetched):
+		_http_profiles.request_completed.connect(_on_profiles_fetched, CONNECT_ONE_SHOT)
+	if _http_profiles.request(url, headers, HTTPClient.METHOD_GET) != OK:
+		_profiles_in_flight = false
 
 
 func fetch_all_cities() -> void:
-	if _http_cities == null:
+	if _http_cities == null or _cities_in_flight:
 		return
 	if _http_cities.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
@@ -159,9 +165,11 @@ func fetch_all_cities() -> void:
 	var headers := PackedStringArray([
 		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
 	])
+	_cities_in_flight = true
 	if not _http_cities.request_completed.is_connected(_on_cities_fetched):
 		_http_cities.request_completed.connect(_on_cities_fetched, CONNECT_ONE_SHOT)
-	_http_cities.request(url, headers, HTTPClient.METHOD_GET)
+	if _http_cities.request(url, headers, HTTPClient.METHOD_GET) != OK:
+		_cities_in_flight = false
 
 
 func create_city(city_data: Dictionary) -> void:
@@ -268,7 +276,7 @@ static func _normalize_remote_city(rc: Dictionary) -> Dictionary:
 
 
 func fetch_github_contributors(force := false) -> void:
-	if _http_github == null:
+	if _http_github == null or _github_in_flight:
 		return
 	if _http_github.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
@@ -278,9 +286,11 @@ func fetch_github_contributors(force := false) -> void:
 		"Accept: application/vnd.github+json",
 		"User-Agent: godot-br-community",
 	])
+	_github_in_flight = true
 	if not _http_github.request_completed.is_connected(_on_github_contributors_fetched):
 		_http_github.request_completed.connect(_on_github_contributors_fetched, CONNECT_ONE_SHOT)
-	_http_github.request(GITHUB_CONTRIBUTORS_URL, headers, HTTPClient.METHOD_GET)
+	if _http_github.request(GITHUB_CONTRIBUTORS_URL, headers, HTTPClient.METHOD_GET) != OK:
+		_github_in_flight = false
 
 
 func update_my_city(city_id: String) -> void:
@@ -613,6 +623,7 @@ static func _find_index_by_login(list: Array, login: String) -> int:
 
 
 func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_profiles_in_flight = false
 	if code < 200 or code >= 300 or body.is_empty():
 		return
 	var text := body.get_string_from_utf8().strip_edges()
@@ -643,6 +654,7 @@ func has_github_commit(login: String, base_contributors: Array = []) -> bool:
 
 
 func _on_github_contributors_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_github_in_flight = false
 	github_contributors_loaded_once = true
 	if code < 200 or code >= 300 or body.is_empty():
 		github_contributors_check_finished.emit(false)
@@ -682,6 +694,7 @@ func _upsert_local_profile(record: Dictionary) -> void:
 
 
 func _on_cities_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	_cities_in_flight = false
 	if code < 200 or code >= 300 or body.is_empty():
 		return
 	var text := body.get_string_from_utf8().strip_edges()
