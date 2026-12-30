@@ -1,0 +1,31 @@
+name: Sync Contributors
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Update contributors.json from git log
+        run: node scripts/sync-contributors.mjs
+      - name: Commit updated contributors if changed
+        run: |
+          if ! git diff --quiet public/data/contributors.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add public/data/contributors.json
+            git commit -m "chore: sync contributors pixel characters [skip ci]"
+            git push
+          fi

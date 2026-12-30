@@ -1,0 +1,20 @@
+{
+  "name": "brasil-pixel-map",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Mapa interativo open source do Brasil em pixel art onde cada contribuidor ganha um personagem na sua cidade.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "sync:contributors": "node scripts/sync-contributors.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.9"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "updatedAt": "2026-12-29T23:15:00-03:00",
+  "repository": "carlospess0a/brasil-pixel-map",
+  "contributors": [
+    {
+      "id": "carlospess0a",
+      "name": "Carlos Pessoa",
+      "github": "carlospess0a",
+      "cityId": null,
+      "role": "Criador & Mantenedor",
+      "bio": "Criador do Brasil Pixel Map. Aguardando definição da cidade inicial!",
+      "commits": 1,
+      "lastCommitMessage": "chore: initial Brasil Pixel Map open source setup",
+      "appearance": {
+        "skin": "#f1c27d",
+        "hair": "#2b1d14",
+        "shirt": "#16a34a",
+        "pants": "#1e3a8a",
+        "accent": "#facc15",
+        "hat": "crown"
+      }
+    }
+  ]
+}

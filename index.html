@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Brasil Pixel Map — Open Source Diorama</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=VT323&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <header class="hud-topbar">
+        <div class="brand">
+          <span class="brand-badge">BR</span>
+          <div>
+            <h1>BRASIL PIXEL MAP</h1>
+            <p class="subtitle">Cada commit ganha um personagem em pixel art</p>
+          </div>
+        </div>
+
+        <div class="hud-stats">
+          <div class="stat-pill" title="Contribuidores com personagem">
+            <span class="stat-label">DEVS</span>
+            <span id="stat-contributors" class="stat-value">0</span>
+          </div>
+          <div class="stat-pill" title="Cidades ocupadas">
+            <span class="stat-label">CIDADES</span>
+            <span id="stat-cities" class="stat-value">0</span>
+          </div>
+          <div class="stat-pill" title="Total de commits">
+            <span class="stat-label">COMMITS</span>
+            <span id="stat-commits" class="stat-value">0</span>
+          </div>
+        </div>
+
+        <div class="hud-controls">
+          <input
+            id="search-input"
+            type="search"
+            placeholder="Buscar dev ou cidade..."
+            aria-label="Buscar contribuidor ou cidade"
+          />
+          <button id="btn-fit" class="pixel-btn" type="button" title="Centralizar Brasil">
+            CENTRALIZAR
+          </button>
+          <button id="btn-zoom-in" class="pixel-btn" type="button" title="Aproximar">+</button>
+          <button id="btn-zoom-out" class="pixel-btn" type="button" title="Afastar">-</button>
+        </div>
+      </header>
+
+      <main class="stage-wrap">
+        <canvas id="map-canvas"></canvas>
+
+        <aside id="inspector-panel" class="inspector hidden" aria-live="polite">
+          <button id="btn-close-inspector" class="close-btn" type="button" aria-label="Fechar">
+            X
+          </button>
+          <div id="inspector-content"></div>
+        </aside>
+
+        <aside class="legend-card">
+          <div class="legend-title">BIOMAS &amp; DICAS</div>
+          <ul class="biome-list">
+            <li><span class="swatch amazonia"></span> Amazônia</li>
+            <li><span class="swatch caatinga"></span> Caatinga</li>
+            <li><span class="swatch cerrado"></span> Cerrado</li>
+            <li><span class="swatch mata"></span> Mata Atlântica</li>
+            <li><span class="swatch pantanal"></span> Pantanal</li>
+            <li><span class="swatch pampa"></span> Pampa</li>
+          </ul>
+          <p class="controls-hint">
+            Arraste para mover • Scroll/pinça para zoom • Clique em cidades ou personagens
+          </p>
+        </aside>
+
+        <aside id="pending-dock" class="pending-dock hidden">
+          <div class="dock-title">AGUARDANDO CIDADE</div>
+          <div id="pending-list" class="pending-list"></div>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
