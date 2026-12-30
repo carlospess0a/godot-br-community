@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
 import { generateBrazilMapGrid } from '../src/map/brazilMapData';
+import { DioramaCamera } from '../src/engine/camera';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
 import { sortContributorsByCommits } from '../src/ui/ranking';
 import { findCityInText, loadCities } from '../scripts/city-matcher.mjs';
@@ -133,5 +134,36 @@ describe('Ranking de commits', () => {
 
     const ranked = sortContributorsByCommits(list);
     expect(ranked.map((c) => c.id)).toEqual(['c', 'a', 'b']);
+  });
+});
+
+describe('Movimento dinâmico da câmera', () => {
+  it('interpola suavemente até a cidade alvo e para ao concluir', () => {
+    const cam = new DioramaCamera(1280, 1280);
+    cam.fitToViewport(1000, 800);
+    const startX = cam.x;
+
+    cam.flyToWorldPoint(900, 320, 2.5, 0.5);
+    expect(cam.isFlying).toBe(true);
+
+    cam.update(0.25);
+    expect(cam.x).toBeGreaterThan(startX);
+    expect(cam.x).toBeLessThan(900);
+    expect(cam.isFlying).toBe(true);
+
+    cam.update(0.3);
+    expect(cam.x).toBeCloseTo(900, 3);
+    expect(cam.y).toBeCloseTo(320, 3);
+    expect(cam.zoom).toBeCloseTo(2.5, 3);
+    expect(cam.isFlying).toBe(false);
+  });
+
+  it('cancela voo automático quando o usuário arrasta manualmente', () => {
+    const cam = new DioramaCamera(1280, 1280);
+    cam.flyToWorldPoint(900, 320, 2.5, 0.5);
+    expect(cam.isFlying).toBe(true);
+
+    cam.panByScreenDelta(20, 10);
+    expect(cam.isFlying).toBe(false);
   });
 });

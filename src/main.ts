@@ -31,6 +31,7 @@ async function bootstrap(): Promise<void> {
   const pendingList = document.getElementById('pending-list')!;
   const rankingPanel = document.getElementById('ranking-panel')!;
   const rankingList = document.getElementById('ranking-list')!;
+  const leftTotalPlayers = document.getElementById('left-total-players')!;
   const btnRanking = document.getElementById('btn-ranking')!;
   const btnCloseRanking = document.getElementById('btn-close-ranking')!;
 
@@ -74,13 +75,17 @@ async function bootstrap(): Promise<void> {
       (city) => {
         const members = contributors.filter((c) => c.cityId === city.id);
         const pos = renderer.getCityWorldPosition(city.id);
-        if (pos) camera.focusWorldPoint(pos.wx, pos.wy, 2.2);
+        if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.35));
         selectTarget({ kind: 'city', city, contributors: members });
       }
     );
   };
 
-  // Ranking de commits
+  // Ranking e lista de jogadores na esquerda
+  leftTotalPlayers.textContent = `${contributors.length} ${
+    contributors.length === 1 ? 'jogador' : 'jogadores'
+  }`;
+
   const setRankingVisible = (visible: boolean): void => {
     rankingPanel.classList.toggle('hidden', !visible);
     btnRanking.classList.toggle('active', visible);
@@ -90,7 +95,7 @@ async function bootstrap(): Promise<void> {
   renderRankingPanel(rankingList, contributors, cityById, (contributor, city) => {
     if (city) {
       const pos = renderer.getCityWorldPosition(city.id);
-      if (pos) camera.focusWorldPoint(pos.wx, pos.wy, 2.3);
+      if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.45));
     }
     selectTarget({ kind: 'contributor', contributor, city });
   });
@@ -214,7 +219,7 @@ async function bootstrap(): Promise<void> {
 
   // HUD controls
   btnCloseInspector.addEventListener('click', () => selectTarget(null));
-  btnFit.addEventListener('click', () => camera.fitToViewport(viewWidth, viewHeight));
+  btnFit.addEventListener('click', () => camera.flyToViewportFit(viewWidth, viewHeight));
   btnZoomIn.addEventListener('click', () =>
     camera.zoomAtScreenPoint(1.25, viewWidth / 2, viewHeight / 2, viewWidth, viewHeight)
   );
@@ -240,7 +245,7 @@ async function bootstrap(): Promise<void> {
       const city = matchedDev.cityId ? cityById.get(matchedDev.cityId) ?? null : null;
       if (city) {
         const pos = renderer.getCityWorldPosition(city.id);
-        if (pos) camera.focusWorldPoint(pos.wx, pos.wy, 2.3);
+        if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.45));
       }
       selectTarget({ kind: 'contributor', contributor: matchedDev, city });
       return;
@@ -251,7 +256,7 @@ async function bootstrap(): Promise<void> {
     );
     if (matchedCity) {
       const pos = renderer.getCityWorldPosition(matchedCity.id);
-      if (pos) camera.focusWorldPoint(pos.wx, pos.wy, 2.1);
+      if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.25));
       selectTarget({
         kind: 'city',
         city: matchedCity,
@@ -264,6 +269,8 @@ async function bootstrap(): Promise<void> {
   const loop = (now: number): void => {
     const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
     lastFrameTime = now;
+
+    camera.update(dt);
 
     const panSpeed = 280 * dt;
     if (keysPressed.has('arrowleft') || keysPressed.has('a')) camera.panByScreenDelta(panSpeed, 0);

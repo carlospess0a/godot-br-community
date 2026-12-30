@@ -484,16 +484,24 @@ body,
 
 .ranking-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 8px;
 }
 
 .ranking-title {
+  display: block;
   font-family: var(--font-pixel);
   font-size: 8px;
   color: var(--pixel-gold);
+}
+
+.players-count-badge {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 17px;
+  color: var(--pixel-green);
 }
 
 .close-btn-inline {

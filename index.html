@@ -23,8 +23,8 @@
         </div>
 
         <div class="hud-stats">
-          <div class="stat-pill" title="Contribuidores com personagem">
-            <span class="stat-label">DEVS</span>
+          <div class="stat-pill" title="Total de jogadores com personagem">
+            <span class="stat-label">JOGADORES</span>
             <span id="stat-contributors" class="stat-value">0</span>
           </div>
           <div class="stat-pill" title="Cidades ocupadas">
@@ -58,10 +58,13 @@
       <main class="stage-wrap">
         <canvas id="map-canvas"></canvas>
 
-        <aside id="ranking-panel" class="ranking-panel" aria-label="Ranking de commits">
+        <aside id="ranking-panel" class="ranking-panel" aria-label="Jogadores e ranking de commits">
           <div class="ranking-header">
-            <span class="ranking-title">RANKING DE COMMITS</span>
-            <button id="btn-close-ranking" class="close-btn-inline" type="button" aria-label="Ocultar ranking">
+            <div>
+              <span class="ranking-title">JOGADORES &amp; RANKING</span>
+              <span id="left-total-players" class="players-count-badge">0 jogadores</span>
+            </div>
+            <button id="btn-close-ranking" class="close-btn-inline" type="button" aria-label="Ocultar painel">
               X
             </button>
           </div>
