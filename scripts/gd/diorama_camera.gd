@@ -134,7 +134,8 @@ func _unhandled_input(event: InputEvent) -> void:
 func get_fit_view(view_size: Vector2) -> Dictionary:
 	if view_size.x <= 0.0 or view_size.y <= 0.0:
 		return {"pos": world_size * 0.5, "zoom": 1.0}
-	var z := minf((view_size.x * 0.86) / world_size.x, (view_size.y * 0.86) / world_size.y)
+	var pad := 0.80 if view_size.x < 768.0 else 0.86
+	var z := minf((view_size.x * pad) / world_size.x, (view_size.y * pad) / world_size.y)
 	return {"pos": world_size * 0.5, "zoom": clampf(z, min_zoom, max_zoom)}
 
 

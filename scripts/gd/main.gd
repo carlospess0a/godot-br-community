@@ -906,11 +906,9 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 	map_world.selected_id = _active_selection_id
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
-	if not city.is_empty():
-		var pos := map_world.get_city_world_position(str(city["id"]))
-		if pos.x >= 0.0:
-			camera.fly_to_world_point(pos, maxf(camera.zoom.x, 2.45))
 	_show_contributor_inspector(c, city)
+	if not city.is_empty():
+		_fly_camera_to_city(str(city["id"]), maxf(camera.zoom.x, 2.45))
 
 
 func _select_city(city: Dictionary, members: Array) -> void:
@@ -920,10 +918,19 @@ func _select_city(city: Dictionary, members: Array) -> void:
 	map_world.selected_id = _active_selection_id
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
-	var pos := map_world.get_city_world_position(_active_selection_id)
-	if pos.x >= 0.0:
-		camera.fly_to_world_point(pos, maxf(camera.zoom.x, 2.35))
 	_show_city_inspector(city, members)
+	_fly_camera_to_city(_active_selection_id, maxf(camera.zoom.x, 2.35))
+
+
+func _fly_camera_to_city(city_id: String, target_zoom: float) -> void:
+	var pos := map_world.get_city_world_position(city_id)
+	if pos.x < 0.0:
+		return
+	var offset := Vector2.ZERO
+	if _is_mobile_layout() and _inspector_panel.visible:
+		var sheet_h := maxf(240.0, _inspector_panel.size.y)
+		offset.y = (sheet_h * 0.45) / maxf(target_zoom, 0.5)
+	camera.fly_to_world_point(pos + offset, target_zoom)
 
 
 func _refresh_open_inspector() -> void:
