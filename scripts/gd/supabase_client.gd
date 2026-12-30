@@ -5,6 +5,7 @@ signal session_changed(github_login: String)
 signal auth_error(message: String)
 signal profiles_loaded(profiles: Array)
 signal github_contributors_loaded(gh_contributors: Array)
+signal github_contributors_check_finished(ok: bool)
 signal realtime_status_changed(connected: bool)
 signal city_saved(city_id: String)
 signal travel_started(city_id: String, duration_sec: float)
@@ -15,6 +16,8 @@ const SUPABASE_URL := "https://ynyyusjtacnhfumknrmu.supabase.co"
 const SUPABASE_REALTIME_URL := "wss://ynyyusjtacnhfumknrmu.supabase.co/realtime/v1/websocket"
 const SUPABASE_PUBLISHABLE_KEY := "sb_publishable_tTEepjmMiSHeDgLfiMTxlg_SK6DTiO9"
 const GITHUB_CONTRIBUTORS_URL := "https://api.github.com/repos/carlospess0a/godot-br-community/contributors?per_page=100"
+const GITHUB_REPO_URL := "https://github.com/carlospess0a/godot-br-community"
+const GITHUB_FORK_URL := "https://github.com/carlospess0a/godot-br-community/fork"
 const SESSION_PATH := "user://supabase_session.json"
 const LOCAL_PORTS: Array[int] = [54329, 54330, 54331, 54332]
 
@@ -22,6 +25,8 @@ var current_session := {}
 var current_github_login := ""
 var remote_profiles: Array = []
 var github_contributors: Array = []
+var base_contributors_ref: Array = []
+var github_contributors_loaded_once := false
 
 var _pending_verifier := ""
 var _tcp_server: TCPServer = null
@@ -129,15 +134,19 @@ func fetch_all_profiles() -> void:
 	_http_profiles.request(url, headers, HTTPClient.METHOD_GET)
 
 
-func fetch_github_contributors() -> void:
+func fetch_github_contributors(force := false) -> void:
 	if _http_github == null:
 		return
 	if _http_github.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
+	if force:
+		_last_gh_raw = ""
 	var headers := PackedStringArray([
 		"Accept: application/vnd.github+json",
+		"User-Agent: godot-br-community",
 	])
-	_http_github.request_completed.connect(_on_github_contributors_fetched, CONNECT_ONE_SHOT)
+	if not _http_github.request_completed.is_connected(_on_github_contributors_fetched):
+		_http_github.request_completed.connect(_on_github_contributors_fetched, CONNECT_ONE_SHOT)
 	_http_github.request(GITHUB_CONTRIBUTORS_URL, headers, HTTPClient.METHOD_GET)
 
 
@@ -396,10 +405,10 @@ static func merge_contributors_with_profiles(
 ) -> Array:
 	var merged: Array = []
 	for item in base_contributors:
-		if item is Dictionary:
+		if item is Dictionary and int(item.get("commits", 0)) >= 1:
 			merged.append(item.duplicate(true))
 
-	# 1. Merge automatic GitHub repository contributors API results
+	# 1. Merge automatic GitHub repository contributors API results (commits >= 1 only)
 	for gh in gh_contributors:
 		if not (gh is Dictionary):
 			continue
@@ -407,6 +416,8 @@ static func merge_contributors_with_profiles(
 		if login.is_empty() or str(gh.get("type", "")) == "Bot" or login.to_lower().contains("[bot]"):
 			continue
 		var commits_cnt := int(gh.get("contributions", 0))
+		if commits_cnt <= 0:
+			continue
 		var existing_idx := _find_index_by_login(merged, login)
 		if existing_idx >= 0:
 			merged[existing_idx]["commits"] = maxi(int(merged[existing_idx].get("commits", 0)), commits_cnt)
@@ -422,12 +433,15 @@ static func merge_contributors_with_profiles(
 				"appearance": generate_appearance_from_seed(login),
 			})
 
-	# 2. Merge live Supabase player profiles (realtime city picks & members)
+	# 2. Merge live Supabase player profiles ONLY for accounts with at least 1 repository commit
 	for prof in profiles:
 		if not (prof is Dictionary):
 			continue
 		var gh_login := str(prof.get("github_username", "")).strip_edges()
 		if gh_login.is_empty():
+			continue
+		var existing_idx := _find_index_by_login(merged, gh_login)
+		if existing_idx < 0:
 			continue
 		var prof_city = prof.get("city_id", null)
 		var city_str := str(prof_city).strip_edges() if prof_city != null else ""
@@ -436,26 +450,11 @@ static func merge_contributors_with_profiles(
 		if dname_str.length() > 32:
 			dname_str = dname_str.substr(0, 32).strip_edges()
 
-		var existing_idx := _find_index_by_login(merged, gh_login)
-		if existing_idx >= 0:
-			if not dname_str.is_empty():
-				merged[existing_idx]["name"] = dname_str
-			if not city_str.is_empty():
-				merged[existing_idx]["cityId"] = city_str
-			_apply_travel_fields(merged[existing_idx], prof)
-		else:
-			var new_entry := {
-				"id": gh_login.to_lower(),
-				"name": dname_str if not dname_str.is_empty() else gh_login,
-				"github": gh_login,
-				"cityId": city_str if not city_str.is_empty() else null,
-				"role": "Membro GitHub",
-				"bio": "Conectado via GitHub! Escolha uma cidade no mapa.",
-				"commits": 0,
-				"appearance": generate_appearance_from_seed(gh_login),
-			}
-			_apply_travel_fields(new_entry, prof)
-			merged.append(new_entry)
+		if not dname_str.is_empty():
+			merged[existing_idx]["name"] = dname_str
+		if not city_str.is_empty():
+			merged[existing_idx]["cityId"] = city_str
+		_apply_travel_fields(merged[existing_idx], prof)
 
 	return merged
 
@@ -493,17 +492,45 @@ func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, 
 		profiles_loaded.emit(remote_profiles)
 
 
+func has_github_commit(login: String, base_contributors: Array = []) -> bool:
+	var target := login.strip_edges().to_lower()
+	if target.is_empty():
+		return false
+	for b in base_contributors:
+		if b is Dictionary and int(b.get("commits", 0)) >= 1:
+			var gh := str(b.get("github", "")).to_lower()
+			var cid := str(b.get("id", "")).to_lower()
+			if gh == target or cid == target:
+				return true
+	for gh_item in github_contributors:
+		if gh_item is Dictionary and int(gh_item.get("contributions", 0)) >= 1:
+			if str(gh_item.get("login", "")).strip_edges().to_lower() == target:
+				return true
+	return false
+
+
 func _on_github_contributors_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	github_contributors_loaded_once = true
 	if code < 200 or code >= 300 or body.is_empty():
+		github_contributors_check_finished.emit(false)
 		return
 	var text := body.get_string_from_utf8().strip_edges()
-	if text.is_empty() or text == _last_gh_raw:
+	if text.is_empty():
+		github_contributors_check_finished.emit(false)
+		return
+	if text == _last_gh_raw:
+		github_contributors_check_finished.emit(true)
 		return
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Array:
 		_last_gh_raw = text
 		github_contributors = parsed
 		github_contributors_loaded.emit(github_contributors)
+		if not current_github_login.is_empty():
+			_sync_player_profile()
+		github_contributors_check_finished.emit(true)
+	else:
+		github_contributors_check_finished.emit(false)
 
 
 func _upsert_local_profile(record: Dictionary) -> void:
@@ -711,6 +738,8 @@ func _sync_player_profile() -> void:
 	var user: Dictionary = current_session.get("user", {})
 	var user_id := str(user.get("id", ""))
 	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
+		return
+	if not has_github_commit(current_github_login, base_contributors_ref):
 		return
 
 	var meta: Dictionary = user.get("user_metadata", {})

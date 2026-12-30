@@ -25,6 +25,7 @@ var _brand_sub_lbl: Label
 var _stats_box: HBoxContainer
 var _controls_flow: HBoxContainer
 var _search_input: LineEdit
+var _btn_mob_git: Button
 var _btn_mobile_search: Button
 var _mobile_search_bar: PanelContainer
 var _mobile_search_input: LineEdit
@@ -44,6 +45,7 @@ var _btn_ranking: Button
 var _btn_fit: Button
 var _btn_zoom_in: Button
 var _btn_zoom_out: Button
+var _btn_open_git: Button
 var _btn_github_login: Button
 var _btn_my_player: Button
 var _btn_settings: Button
@@ -79,6 +81,8 @@ var _active_selection_kind := ""
 var _active_selection_id := ""
 var _mobile_search_open := false
 var _settings_is_welcome := false
+var _pending_welcome_after_gh_check := false
+var _verifying_commit_status := false
 var weather_service: WeatherService
 var weather_by_city := {}
 
@@ -95,6 +99,7 @@ var _ranking_travel_rows: Array[Dictionary] = []
 
 func _ready() -> void:
 	_load_data()
+	supabase.base_contributors_ref = base_contributors
 	_build_ui()
 	_sync_window_scale_to_css()
 	_refresh_world_and_ui()
@@ -111,6 +116,7 @@ func _ready() -> void:
 	supabase.auth_error.connect(_on_supabase_auth_error)
 	supabase.profiles_loaded.connect(_on_profiles_loaded)
 	supabase.github_contributors_loaded.connect(_on_github_contributors_loaded)
+	supabase.github_contributors_check_finished.connect(_on_github_contributors_check_finished)
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
 	supabase.city_saved.connect(_on_city_saved)
 	supabase.travel_started.connect(_on_travel_started)
@@ -178,6 +184,7 @@ func _refresh_world_and_ui() -> void:
 			btn_name = "@" + _current_github_login
 		_btn_my_player.text = btn_name if btn_name.length() <= 18 else btn_name.substr(0, 16) + ".."
 		_btn_mob_player.text = btn_name if btn_name.length() <= 10 else btn_name.substr(0, 8) + ".."
+		_sync_logged_in_action_buttons()
 
 	var stats := map_world.setup_world(cities, contributors)
 
@@ -315,7 +322,13 @@ func _build_ui() -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_main_row.add_child(spacer)
 
-	# Mobile search toggle inside topbar
+	# Mobile Git & search toggles inside topbar
+	_btn_mob_git = _make_button("GIT", Color("#1e293b"), Color("#eab308"), Color("#334155"))
+	_btn_mob_git.custom_minimum_size = Vector2(48, 40)
+	_btn_mob_git.visible = false
+	_btn_mob_git.pressed.connect(func(): _open_contribute_panel(false))
+	_main_row.add_child(_btn_mob_git)
+
 	_btn_mobile_search = _make_button("BUSCAR")
 	_btn_mobile_search.custom_minimum_size = Vector2(72, 40)
 	_btn_mobile_search.visible = false
@@ -361,6 +374,10 @@ func _build_ui() -> void:
 	_btn_zoom_out.custom_minimum_size = Vector2(32, 32)
 	_btn_zoom_out.pressed.connect(func(): camera.zoom_at_screen_point(0.8, get_viewport_rect().size * 0.5, get_viewport_rect().size))
 	_controls_flow.add_child(_btn_zoom_out)
+
+	_btn_open_git = _make_button("ABRIR GIT", Color("#1e293b"), Color("#eab308"), Color("#334155"))
+	_btn_open_git.pressed.connect(func(): _open_contribute_panel(false))
+	_controls_flow.add_child(_btn_open_git)
 
 	_btn_github_login = _make_button("ENTRAR GITHUB", Color("#15803d"), Color("#4ade80"), Color("#166534"))
 	_btn_github_login.pressed.connect(_on_github_login_pressed)
@@ -714,6 +731,7 @@ func _apply_responsive_layout() -> void:
 
 	_controls_flow.visible = not is_mobile
 	_stats_box.visible = not is_mobile
+	_btn_mob_git.visible = is_mobile
 	_btn_mobile_search.visible = is_mobile
 	_bottom_bar.visible = is_mobile
 	_brand_sub_lbl.visible = vp.x >= 1340.0
@@ -1035,7 +1053,7 @@ func _fly_camera_to_world_pos(pos: Vector2, target_zoom: float) -> void:
 func _refresh_open_inspector() -> void:
 	if not _inspector_panel.visible:
 		return
-	if _active_selection_kind == "settings":
+	if _active_selection_kind == "settings" or _active_selection_kind == "contribute":
 		return
 	if _active_selection_kind == "city" and city_by_id.has(_active_selection_id):
 		var city: Dictionary = city_by_id[_active_selection_id]
@@ -1214,58 +1232,69 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 		w_box.add_child(w_meta)
 
 	if not _current_github_login.is_empty():
-		var now_unix := Time.get_unix_time_from_system()
-		var my_tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, now_unix)
-		var is_walking := bool(my_tstate["is_traveling"])
-		var my_eff_city := str(my_tstate["effective_city_id"])
-		var my_pos: Vector2 = my_tstate["current_pos"]
-		var dest_pos := map_world.get_city_world_position(city_id)
-
-		if my_eff_city.is_empty() and not is_walking:
-			var claim_btn := _make_button("MORAR AQUI (AO VIVO)", Color("#15803d"), Color("#4ade80"), Color("#166534"))
-			claim_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
-			claim_btn.pressed.connect(func():
-				claim_btn.disabled = true
-				claim_btn.text = "SALVANDO..."
-				supabase.update_my_city(city_id)
-			)
-			_inspector_body.add_child(claim_btn)
-		elif is_walking and str(my_tstate["to_city_id"]) == city_id:
-			var walking_btn := _make_button(
-				"EM VIAGEM PARA CÁ (%s)" % BrazilMap.format_duration(float(my_tstate["remaining_sec"])),
-				Color("#78350f"),
-				Color("#facc15"),
-				Color("#78350f")
-			)
-			walking_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
-			walking_btn.disabled = true
-			_inspector_body.add_child(walking_btn)
-		elif not is_walking and my_eff_city == city_id:
-			var already_btn := _make_button("VOCÊ MORA AQUI", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
-			already_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
-			already_btn.disabled = true
-			_inspector_body.add_child(already_btn)
+		if not _is_logged_committer():
+			var need_commit_btn := _make_button("PRECISA DE 1 COMMIT NO GIT PARA ENTRAR", Color("#78350f"), Color("#facc15"), Color("#92400e"))
+			need_commit_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+			need_commit_btn.pressed.connect(func(): _open_contribute_panel(true))
+			_inspector_body.add_child(need_commit_btn)
 		else:
-			var est_sec := BrazilMap.compute_travel_duration_sec(my_pos, dest_pos)
-			var est_lbl := BrazilMap.format_duration(est_sec)
-			var travel_btn := _make_button(
-				"VIAJAR PARA %s (~%s)" % [str(city.get("name", "")).to_upper(), est_lbl],
-				Color("#b45309"),
-				Color("#facc15"),
-				Color("#d97706")
-			)
-			travel_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
-			travel_btn.pressed.connect(func():
-				travel_btn.disabled = true
-				travel_btn.text = "INICIANDO VIAGEM..."
-				supabase.start_travel_to_city(my_pos, city_id, dest_pos, my_eff_city)
-			)
-			_inspector_body.add_child(travel_btn)
+			var now_unix := Time.get_unix_time_from_system()
+			var my_tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, now_unix)
+			var is_walking := bool(my_tstate["is_traveling"])
+			var my_eff_city := str(my_tstate["effective_city_id"])
+			var my_pos: Vector2 = my_tstate["current_pos"]
+			var dest_pos := map_world.get_city_world_position(city_id)
+
+			if my_eff_city.is_empty() and not is_walking:
+				var claim_btn := _make_button("MORAR AQUI (AO VIVO)", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+				claim_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+				claim_btn.pressed.connect(func():
+					claim_btn.disabled = true
+					claim_btn.text = "SALVANDO..."
+					supabase.update_my_city(city_id)
+				)
+				_inspector_body.add_child(claim_btn)
+			elif is_walking and str(my_tstate["to_city_id"]) == city_id:
+				var walking_btn := _make_button(
+					"EM VIAGEM PARA CÁ (%s)" % BrazilMap.format_duration(float(my_tstate["remaining_sec"])),
+					Color("#78350f"),
+					Color("#facc15"),
+					Color("#78350f")
+				)
+				walking_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+				walking_btn.disabled = true
+				_inspector_body.add_child(walking_btn)
+			elif not is_walking and my_eff_city == city_id:
+				var already_btn := _make_button("VOCÊ MORA AQUI", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
+				already_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+				already_btn.disabled = true
+				_inspector_body.add_child(already_btn)
+			else:
+				var est_sec := BrazilMap.compute_travel_duration_sec(my_pos, dest_pos)
+				var est_lbl := BrazilMap.format_duration(est_sec)
+				var travel_btn := _make_button(
+					"VIAJAR PARA %s (~%s)" % [str(city.get("name", "")).to_upper(), est_lbl],
+					Color("#b45309"),
+					Color("#facc15"),
+					Color("#d97706")
+				)
+				travel_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+				travel_btn.pressed.connect(func():
+					travel_btn.disabled = true
+					travel_btn.text = "INICIANDO VIAGEM..."
+					supabase.start_travel_to_city(my_pos, city_id, dest_pos, my_eff_city)
+				)
+				_inspector_body.add_child(travel_btn)
 	else:
 		var login_hint := _make_button("ENTRAR GITHUB PARA VIAJAR", Color("#1e293b"), Color("#38bdf8"), Color("#1d4ed8"))
 		login_hint.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 		login_hint.pressed.connect(_on_github_login_pressed)
 		_inspector_body.add_child(login_hint)
+
+		var git_hint := _make_button("COMO ENTRAR (ABRIR GIT)", Color("#1e293b"), Color("#eab308"), Color("#334155"))
+		git_hint.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 34)
+		git_hint.pressed.connect(func(): _open_contribute_panel(false))
+		_inspector_body.add_child(git_hint)
 
 	var sub := Label.new()
 	sub.text = "MORADORES (%d)" % members.size()
@@ -1324,6 +1353,7 @@ func _on_supabase_session_changed(github_login: String) -> void:
 
 	if github_login.is_empty():
 		_current_login_contributor = {}
+		_pending_welcome_after_gh_check = false
 		_btn_github_login.visible = true
 		_btn_my_player.visible = false
 		_btn_settings.visible = false
@@ -1332,26 +1362,145 @@ func _on_supabase_session_changed(github_login: String) -> void:
 		_btn_mob_player.visible = false
 		_btn_mob_settings.visible = false
 		_btn_mob_logout.visible = false
-		if _active_selection_kind == "settings":
+		if _active_selection_kind == "settings" or _active_selection_kind == "contribute":
 			_clear_selection()
 		_refresh_world_and_ui()
 		return
 
 	_btn_github_login.visible = false
 	_btn_my_player.visible = true
-	_btn_settings.visible = true
 	_btn_github_logout.visible = true
 	_btn_mob_login.visible = false
 	_btn_mob_player.visible = true
-	_btn_mob_settings.visible = true
-	_btn_mob_logout.visible = false
 	_refresh_world_and_ui()
-	_show_toast("Logado como @%s! Clique em qualquer cidade para morar nela." % github_login)
-	_focus_logged_player()
+	if _is_logged_committer():
+		_show_toast("Logado como @%s! Clique em qualquer cidade para morar nela." % github_login)
+		_focus_logged_player()
+	elif supabase.github_contributors_loaded_once:
+		_show_toast("@%s ainda não tem commit no repositório! Abra o Git para enviar um PR." % github_login)
+		_open_contribute_panel(true)
 
 
 func _on_fresh_login_completed(_github_login: String) -> void:
-	_open_settings_panel(true)
+	if _is_logged_committer():
+		_open_settings_panel(true)
+	elif supabase.github_contributors_loaded_once:
+		_open_contribute_panel(true)
+	else:
+		_pending_welcome_after_gh_check = true
+		_show_toast("Verificando seus commits no GitHub...")
+
+
+func _on_github_contributors_check_finished(ok: bool) -> void:
+	_refresh_world_and_ui()
+	if _pending_welcome_after_gh_check:
+		_pending_welcome_after_gh_check = false
+		if _is_logged_committer():
+			_open_settings_panel(true)
+		elif not _current_github_login.is_empty():
+			_open_contribute_panel(true)
+		return
+
+	if _verifying_commit_status:
+		_verifying_commit_status = false
+		if _is_logged_committer():
+			_show_toast("Commit encontrado! Bem-vindo ao mapa, @%s!" % _current_github_login)
+			_open_settings_panel(true)
+		elif ok:
+			_show_toast("Nenhum commit seu em main ainda. Envie um PR e tente novamente!")
+			if _active_selection_kind == "contribute":
+				_open_contribute_panel(true)
+		else:
+			_show_toast("Não foi possível consultar o GitHub agora. Tente novamente em instantes.")
+			if _active_selection_kind == "contribute":
+				_open_contribute_panel(true)
+
+
+func _is_logged_committer() -> bool:
+	return not _current_github_login.is_empty() and not _current_login_contributor.is_empty() and int(_current_login_contributor.get("commits", 0)) >= 1
+
+
+func _sync_logged_in_action_buttons() -> void:
+	if _current_github_login.is_empty():
+		return
+	var is_committer := _is_logged_committer()
+	_btn_settings.visible = is_committer
+	_btn_mob_settings.visible = is_committer
+	_btn_mob_logout.visible = not is_committer
+
+
+func _open_contribute_panel(is_commit_gate := false) -> void:
+	_active_selection_kind = "contribute"
+	_active_selection_id = ""
+	map_world.selected_kind = ""
+	map_world.selected_id = ""
+	_labels_dirty = true
+	if _is_mobile_layout():
+		_ranking_panel.visible = false
+
+	_clear_inspector_body()
+	_inspector_panel.visible = true
+
+	var is_mob := _is_mobile_layout()
+	var tag := Label.new()
+	tag.text = "COMMIT NECESSÁRIO PARA ENTRAR" if is_commit_gate else "CONTRIBUIR NO GIT"
+	tag.add_theme_color_override("font_color", Color("#fb923c") if is_commit_gate else Color("#facc15"))
+	tag.add_theme_font_size_override("font_size", 11)
+	_inspector_body.add_child(tag)
+
+	var title := Label.new()
+	title.text = ("Falta seu 1º commit, @%s!" % _current_github_login) if (is_commit_gate and not _current_github_login.is_empty()) else "Participe do Godot BR!"
+	title.add_theme_color_override("font_color", Color("#facc15"))
+	title.add_theme_font_size_override("font_size", 18)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_body.add_child(title)
+
+	var desc := Label.new()
+	desc.text = "Para ganhar um personagem no mapa, escolher cidade e viajar ao vivo, não basta logar: você precisa de pelo menos 1 commit aceito na branch main do repositório."
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_color_override("font_color", Color("#cbd5e1"))
+	desc.add_theme_font_size_override("font_size", 13)
+	_inspector_body.add_child(desc)
+
+	_add_meta_row("PASSO 1", "Abra o repositório no GitHub e faça um Fork")
+	_add_meta_row("PASSO 2", "Faça qualquer commit (código, docs ou melhoria) e abra um Pull Request")
+	_add_meta_row("PASSO 3", "Assim que seu PR for aceito em main, entre ou clique em Verificar")
+
+	var repo_btn := _make_button("ABRIR REPOSITÓRIO NO GIT", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+	repo_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	repo_btn.pressed.connect(func(): OS.shell_open(SupabaseClient.GITHUB_REPO_URL))
+	_inspector_body.add_child(repo_btn)
+
+	var fork_btn := _make_button("FAZER FORK E COMMITAR", Color("#b45309"), Color("#facc15"), Color("#d97706"))
+	fork_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	fork_btn.pressed.connect(func(): OS.shell_open(SupabaseClient.GITHUB_FORK_URL))
+	_inspector_body.add_child(fork_btn)
+
+	if not _current_github_login.is_empty():
+		var verify_btn := _make_button("JÁ COMMITEI (VERIFICAR)", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
+		verify_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+		if _verifying_commit_status:
+			verify_btn.disabled = true
+			verify_btn.text = "VERIFICANDO..."
+		verify_btn.pressed.connect(func():
+			_verifying_commit_status = true
+			verify_btn.disabled = true
+			verify_btn.text = "VERIFICANDO..."
+			supabase.fetch_github_contributors(true)
+		)
+		_inspector_body.add_child(verify_btn)
+
+		var logout_btn := _make_button("SAIR DA CONTA (@%s)" % _current_github_login, Color("#7f1d1d"), Color("#f87171"), Color("#991b1b"))
+		logout_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+		logout_btn.pressed.connect(func(): supabase.sign_out())
+		_inspector_body.add_child(logout_btn)
+	else:
+		var login_btn := _make_button("JÁ COMMITEI • ENTRAR GITHUB", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
+		login_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+		login_btn.pressed.connect(_on_github_login_pressed)
+		_inspector_body.add_child(login_btn)
+
+	call_deferred("_apply_responsive_layout")
 
 
 func _on_display_name_saved(new_name: String) -> void:
@@ -1371,6 +1520,9 @@ func _on_display_name_saved(new_name: String) -> void:
 func _open_settings_panel(is_welcome := false) -> void:
 	if _current_github_login.is_empty():
 		_on_github_login_pressed()
+		return
+	if not _is_logged_committer():
+		_open_contribute_panel(true)
 		return
 	_settings_is_welcome = is_welcome
 	_active_selection_kind = "settings"
@@ -1571,25 +1723,14 @@ func _on_supabase_auth_error(msg: String) -> void:
 
 
 func _focus_logged_player() -> void:
-	if not _current_login_contributor.is_empty():
-		var tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, Time.get_unix_time_from_system())
-		var cid := str(tstate["to_city_id"]) if bool(tstate["is_traveling"]) else str(tstate["effective_city_id"])
-		var city: Dictionary = city_by_id.get(cid, {}) if not cid.is_empty() else {}
-		_select_contributor(_current_login_contributor, city)
+	if not _is_logged_committer():
+		if not _current_github_login.is_empty():
+			_open_contribute_panel(true)
 		return
-	if not _current_github_login.is_empty():
-		_clear_inspector_body()
-		_inspector_panel.visible = true
-		var lbl := Label.new()
-		lbl.text = "@" + _current_github_login
-		lbl.add_theme_color_override("font_color", Color("#facc15"))
-		lbl.add_theme_font_size_override("font_size", 17)
-		_inspector_body.add_child(lbl)
-		var msg := Label.new()
-		msg.text = "Conta conectada! Clique em qualquer cidade no mapa e aperte 'Morar Aqui' para aparecer ao vivo para todos."
-		msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_inspector_body.add_child(msg)
-		call_deferred("_apply_responsive_layout")
+	var tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, Time.get_unix_time_from_system())
+	var cid := str(tstate["to_city_id"]) if bool(tstate["is_traveling"]) else str(tstate["effective_city_id"])
+	var city: Dictionary = city_by_id.get(cid, {}) if not cid.is_empty() else {}
+	_select_contributor(_current_login_contributor, city)
 
 
 func _set_dot_color(col: Color) -> void:

@@ -53,29 +53,34 @@ func _run_tests() -> void:
 	var matched := SupabaseClient.match_contributor_for_login("CarlosPess0a", contributors)
 	assert(str(matched.get("id", "")) == "carlospess0a", "Expected GitHub login match to carlospess0a")
 
-	# Realtime profile + GitHub contributors API merge test
+	# Realtime profile + GitHub contributors API merge test (commit-gated!)
 	var merged := SupabaseClient.merge_contributors_with_profiles(
 		contributors,
 		[
 			{"github_username": "carlospess0a", "city_id": "salvador", "display_name": "Carlão Godot"},
-			{"github_username": "novadev", "city_id": "manaus", "display_name": null},
+			{"github_username": "commitdev", "city_id": "manaus", "display_name": "Dev Manaus"},
+			{"github_username": "nocommitdev", "city_id": "recife", "display_name": "Sem Commit"},
 		],
 		[
 			{"login": "carlospess0a", "contributions": 42, "type": "User"},
 			{"login": "commitdev", "contributions": 5, "type": "User"},
+			{"login": "zero_commits", "contributions": 0, "type": "User"},
 			{"login": "github-actions[bot]", "contributions": 99, "type": "Bot"},
 		]
 	)
 	var carlos_merged := SupabaseClient.match_contributor_for_login("carlospess0a", merged)
-	var nova_merged := SupabaseClient.match_contributor_for_login("novadev", merged)
 	var commit_merged := SupabaseClient.match_contributor_for_login("commitdev", merged)
+	var nocommit_merged := SupabaseClient.match_contributor_for_login("nocommitdev", merged)
+	var zero_merged := SupabaseClient.match_contributor_for_login("zero_commits", merged)
 	var bot_merged := SupabaseClient.match_contributor_for_login("github-actions[bot]", merged)
 	assert(str(carlos_merged.get("cityId", "")) == "salvador", "Expected remote profile city override")
 	assert(str(carlos_merged.get("name", "")) == "Carlão Godot", "Expected custom display_name override")
 	assert(int(carlos_merged.get("commits", 0)) == 42, "Expected GitHub API commit count update")
-	assert(str(nova_merged.get("cityId", "")) == "manaus", "Expected new GitHub member placed in Manaus")
-	assert(str(nova_merged.get("name", "")) == "novadev", "Expected null display_name fallback to github_username")
+	assert(str(commit_merged.get("cityId", "")) == "manaus", "Expected committed GitHub member placed in Manaus")
+	assert(str(commit_merged.get("name", "")) == "Dev Manaus", "Expected custom display_name on committed member")
 	assert(int(commit_merged.get("commits", 0)) == 5, "Expected new GitHub committer added automatically")
+	assert(nocommit_merged.is_empty(), "Expected Supabase-only account without commits to be excluded")
+	assert(zero_merged.is_empty(), "Expected 0-contribution account to be excluded")
 	assert(bot_merged.is_empty(), "Expected bot accounts to be excluded")
 
 	# Distance-based travel duration & temporary regrowing trail tests
@@ -177,8 +182,17 @@ func _run_tests() -> void:
 	assert(str(parsed_w["recife"]["kind"]) == "rain" and is_equal_approx(float(parsed_w["recife"]["temp_c"]), 29.6), "Recife weather parsed cleanly")
 	assert(str(parsed_w["brasilia"]["kind"]) == "clear", "Brasilia clear weather parsed cleanly")
 
-	# Verify welcome & settings panel UI opens cleanly for logged-in user
+	# Verify commit-gate redirects non-committers to contribute panel & committers to settings
+	inst._current_github_login = "semcommit"
+	inst._refresh_world_and_ui()
+	assert(not inst._is_logged_committer(), "0-commit user must not unlock committer actions")
+	inst._open_settings_panel(true)
+	assert(inst._inspector_panel.visible and inst._active_selection_kind == "contribute", "0-commit user must see commit-gate Git panel")
+
+	# Verify welcome & settings panel UI opens cleanly for committed logged-in user
 	inst._current_github_login = "carlospess0a"
+	inst._refresh_world_and_ui()
+	assert(inst._is_logged_committer(), "Committed user must unlock committer actions")
 	inst._on_weather_updated(parsed_w)
 	inst._open_settings_panel(true)
 	assert(inst._inspector_panel.visible and inst._active_selection_kind == "settings", "Settings panel must open on fresh login")
