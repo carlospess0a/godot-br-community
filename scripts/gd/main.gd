@@ -37,6 +37,7 @@ var _btn_mob_zoom_in: Button
 var _btn_mob_zoom_out: Button
 var _btn_mob_login: Button
 var _btn_mob_player: Button
+var _btn_mob_settings: Button
 var _btn_mob_logout: Button
 
 var _btn_ranking: Button
@@ -45,6 +46,7 @@ var _btn_zoom_in: Button
 var _btn_zoom_out: Button
 var _btn_github_login: Button
 var _btn_my_player: Button
+var _btn_settings: Button
 var _btn_github_logout: Button
 var _realtime_dot: Panel
 var _realtime_label: Label
@@ -76,6 +78,7 @@ var _current_login_contributor := {}
 var _active_selection_kind := ""
 var _active_selection_id := ""
 var _mobile_search_open := false
+var _settings_is_welcome := false
 
 
 func _ready() -> void:
@@ -94,6 +97,8 @@ func _ready() -> void:
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
 	supabase.city_saved.connect(_on_city_saved)
 	supabase.travel_started.connect(_on_travel_started)
+	supabase.fresh_login_completed.connect(_on_fresh_login_completed)
+	supabase.display_name_saved.connect(_on_display_name_saved)
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	_apply_responsive_layout()
 	_ranking_panel.visible = not _is_mobile_layout()
@@ -150,8 +155,11 @@ func _refresh_world_and_ui() -> void:
 	)
 	if not _current_github_login.is_empty():
 		_current_login_contributor = SupabaseClient.match_contributor_for_login(_current_github_login, contributors)
-		_btn_my_player.text = "@" + _current_github_login
-		_btn_mob_player.text = "@" + _current_github_login
+		var btn_name := str(_current_login_contributor.get("name", _current_github_login)).strip_edges()
+		if btn_name.is_empty():
+			btn_name = "@" + _current_github_login
+		_btn_my_player.text = btn_name if btn_name.length() <= 18 else btn_name.substr(0, 16) + ".."
+		_btn_mob_player.text = btn_name if btn_name.length() <= 10 else btn_name.substr(0, 8) + ".."
 
 	var stats := map_world.setup_world(cities, contributors)
 
@@ -341,6 +349,11 @@ func _build_ui() -> void:
 	_btn_my_player.pressed.connect(_focus_logged_player)
 	_controls_flow.add_child(_btn_my_player)
 
+	_btn_settings = _make_button("CONFIG")
+	_btn_settings.visible = false
+	_btn_settings.pressed.connect(func(): _open_settings_panel(false))
+	_controls_flow.add_child(_btn_settings)
+
 	_btn_github_logout = _make_button("SAIR")
 	_btn_github_logout.visible = false
 	_btn_github_logout.pressed.connect(func(): supabase.sign_out())
@@ -442,6 +455,12 @@ func _build_ui() -> void:
 	_btn_mob_player.visible = false
 	_btn_mob_player.pressed.connect(_focus_logged_player)
 	_bottom_row.add_child(_btn_mob_player)
+
+	_btn_mob_settings = _make_button("CONFIG")
+	_btn_mob_settings.custom_minimum_size = Vector2(68, 44)
+	_btn_mob_settings.visible = false
+	_btn_mob_settings.pressed.connect(func(): _open_settings_panel(false))
+	_bottom_row.add_child(_btn_mob_settings)
 
 	_btn_mob_logout = _make_button("SAIR")
 	_btn_mob_logout.custom_minimum_size = Vector2(54, 44)
@@ -716,11 +735,11 @@ func _apply_responsive_layout() -> void:
 
 		var any_sheet_open := _ranking_panel.visible or _inspector_panel.visible
 		_legend_panel.visible = not any_sheet_open
-		_legend_panel.position = Vector2(vp.x - 226, vp.y - bot_h - 108)
-		_legend_panel.size = Vector2(218, 100)
+		_legend_panel.position = Vector2(vp.x - 226, vp.y - bot_h - 110)
+		_legend_panel.size = Vector2(218, 102)
 
-		_pending_panel.position = Vector2(8, vp.y - bot_h - 108)
-		_pending_panel.size = Vector2(maxf(130.0, vp.x - 242), 100)
+		_pending_panel.position = Vector2(8, vp.y - bot_h - 208)
+		_pending_panel.size = Vector2(vp.x - 16, 90)
 		if any_sheet_open:
 			_pending_panel.visible = false
 	else:
@@ -955,6 +974,8 @@ func _fly_camera_to_world_pos(pos: Vector2, target_zoom: float) -> void:
 func _refresh_open_inspector() -> void:
 	if not _inspector_panel.visible:
 		return
+	if _active_selection_kind == "settings":
+		return
 	if _active_selection_kind == "city" and city_by_id.has(_active_selection_id):
 		var city: Dictionary = city_by_id[_active_selection_id]
 		var members := _get_city_members(_active_selection_id)
@@ -1059,6 +1080,12 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 		city_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 34)
 		city_btn.pressed.connect(func(): _select_city(city, _get_city_members(str(city["id"]))))
 		_inspector_body.add_child(city_btn)
+
+	if not _current_github_login.is_empty() and str(c.get("github", "")).to_lower() == _current_github_login.to_lower():
+		var edit_btn := _make_button("MUDAR NOME / CONFIGURAÇÕES", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
+		edit_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 34)
+		edit_btn.pressed.connect(func(): _open_settings_panel(false))
+		_inspector_body.add_child(edit_btn)
 
 	call_deferred("_apply_responsive_layout")
 
@@ -1199,22 +1226,156 @@ func _on_supabase_session_changed(github_login: String) -> void:
 		_current_login_contributor = {}
 		_btn_github_login.visible = true
 		_btn_my_player.visible = false
+		_btn_settings.visible = false
 		_btn_github_logout.visible = false
 		_btn_mob_login.visible = true
 		_btn_mob_player.visible = false
+		_btn_mob_settings.visible = false
 		_btn_mob_logout.visible = false
+		if _active_selection_kind == "settings":
+			_clear_selection()
 		_refresh_world_and_ui()
 		return
 
 	_btn_github_login.visible = false
 	_btn_my_player.visible = true
+	_btn_settings.visible = true
 	_btn_github_logout.visible = true
 	_btn_mob_login.visible = false
 	_btn_mob_player.visible = true
-	_btn_mob_logout.visible = true
+	_btn_mob_settings.visible = true
+	_btn_mob_logout.visible = false
 	_refresh_world_and_ui()
 	_show_toast("Logado como @%s! Clique em qualquer cidade para morar nela." % github_login)
 	_focus_logged_player()
+
+
+func _on_fresh_login_completed(_github_login: String) -> void:
+	_open_settings_panel(true)
+
+
+func _on_display_name_saved(new_name: String) -> void:
+	var shown := new_name if not new_name.is_empty() else "@" + _current_github_login
+	var was_welcome := _settings_is_welcome
+	_settings_is_welcome = false
+	_refresh_world_and_ui()
+	var my_cid = _current_login_contributor.get("cityId", null)
+	if was_welcome and (my_cid == null or str(my_cid).is_empty()):
+		_clear_selection()
+		_show_toast("Nome definido para %s! Clique em uma cidade para morar nela." % shown)
+	else:
+		_show_toast("Nome atualizado para %s!" % shown)
+		_focus_logged_player()
+
+
+func _open_settings_panel(is_welcome := false) -> void:
+	if _current_github_login.is_empty():
+		_on_github_login_pressed()
+		return
+	_settings_is_welcome = is_welcome
+	_active_selection_kind = "settings"
+	_active_selection_id = ""
+	map_world.selected_kind = ""
+	map_world.selected_id = ""
+	if _is_mobile_layout():
+		_ranking_panel.visible = false
+
+	_clear_inspector_body()
+	_inspector_panel.visible = true
+
+	var tag := Label.new()
+	tag.text = "PRIMEIRO ACESSO  •  PERFIL" if is_welcome else "CONFIGURAÇÕES"
+	tag.add_theme_color_override("font_color", Color("#4ade80"))
+	tag.add_theme_font_size_override("font_size", 11)
+	_inspector_body.add_child(tag)
+
+	var title := Label.new()
+	title.text = ("Bem-vindo, @%s!" % _current_github_login) if is_welcome else "Configurações do Jogador"
+	title.add_theme_color_override("font_color", Color("#facc15"))
+	title.add_theme_font_size_override("font_size", 18)
+	title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_body.add_child(title)
+
+	var desc := Label.new()
+	desc.text = "Escolha como seu nome aparece no mapa, no ranking e nas viagens ao vivo para todos."
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_color_override("font_color", Color("#cbd5e1"))
+	desc.add_theme_font_size_override("font_size", 13)
+	_inspector_body.add_child(desc)
+
+	var field_lbl := Label.new()
+	field_lbl.text = "NOME DE EXIBIÇÃO (1 A 32 CARACTERES)"
+	field_lbl.add_theme_color_override("font_color", Color("#94a3b8"))
+	field_lbl.add_theme_font_size_override("font_size", 11)
+	_inspector_body.add_child(field_lbl)
+
+	var is_mob := _is_mobile_layout()
+	var name_input := LineEdit.new()
+	name_input.text = supabase.get_default_display_name(_current_login_contributor)
+	name_input.placeholder_text = "Seu nome no mapa..."
+	name_input.max_length = 32
+	name_input.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	name_input.add_theme_font_size_override("font_size", 16 if is_mob else 14)
+	_inspector_body.add_child(name_input)
+
+	var err_lbl := Label.new()
+	err_lbl.visible = false
+	err_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	err_lbl.add_theme_color_override("font_color", Color("#f87171"))
+	err_lbl.add_theme_font_size_override("font_size", 12)
+	_inspector_body.add_child(err_lbl)
+
+	var save_btn := _make_button("SALVAR NOME", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+	save_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	_inspector_body.add_child(save_btn)
+
+	var submit_name := func():
+		var clean := name_input.text.strip_edges()
+		if clean.is_empty():
+			err_lbl.text = "Digite pelo menos 1 caractere para seu nome."
+			err_lbl.visible = true
+			return
+		err_lbl.visible = false
+		save_btn.disabled = true
+		save_btn.text = "SALVANDO..."
+		supabase.update_my_display_name(clean)
+
+	save_btn.pressed.connect(submit_name)
+	name_input.text_submitted.connect(func(_txt: String): submit_name.call())
+
+	if not supabase.get_my_saved_display_name().is_empty():
+		var reset_btn := _make_button("RESTAURAR PADRÃO (@%s)" % _current_github_login)
+		reset_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+		reset_btn.pressed.connect(func():
+			reset_btn.disabled = true
+			reset_btn.text = "RESTAURANDO..."
+			supabase.update_my_display_name("")
+		)
+		_inspector_body.add_child(reset_btn)
+
+	var skip_btn := _make_button("CONTINUAR E ESCOLHER CIDADE" if is_welcome else "VER MEU PERSONAGEM")
+	skip_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+	skip_btn.pressed.connect(func():
+		_settings_is_welcome = false
+		if is_welcome and _current_login_contributor.get("cityId", null) == null:
+			_clear_selection()
+			_show_toast("Clique em qualquer cidade no mapa para morar nela!")
+		else:
+			_focus_logged_player()
+	)
+	_inspector_body.add_child(skip_btn)
+
+	var logout_btn := _make_button("SAIR DA CONTA (@%s)" % _current_github_login, Color("#7f1d1d"), Color("#f87171"), Color("#991b1b"))
+	logout_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+	logout_btn.pressed.connect(func():
+		_settings_is_welcome = false
+		supabase.sign_out()
+	)
+	_inspector_body.add_child(logout_btn)
+
+	call_deferred("_apply_responsive_layout")
+	name_input.call_deferred("grab_focus")
+	name_input.call_deferred("select_all")
 
 
 func _on_profiles_loaded(_profiles: Array) -> void:
@@ -1328,6 +1489,7 @@ func _set_ranking_visible(visible_state: bool) -> void:
 
 func _clear_inspector_body() -> void:
 	for child in _inspector_body.get_children():
+		_inspector_body.remove_child(child)
 		child.queue_free()
 
 

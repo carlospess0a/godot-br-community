@@ -57,8 +57,8 @@ func _run_tests() -> void:
 	var merged := SupabaseClient.merge_contributors_with_profiles(
 		contributors,
 		[
-			{"github_username": "carlospess0a", "city_id": "salvador"},
-			{"github_username": "novadev", "city_id": "manaus"},
+			{"github_username": "carlospess0a", "city_id": "salvador", "display_name": "Carlão Godot"},
+			{"github_username": "novadev", "city_id": "manaus", "display_name": null},
 		],
 		[
 			{"login": "carlospess0a", "contributions": 42, "type": "User"},
@@ -71,8 +71,10 @@ func _run_tests() -> void:
 	var commit_merged := SupabaseClient.match_contributor_for_login("commitdev", merged)
 	var bot_merged := SupabaseClient.match_contributor_for_login("github-actions[bot]", merged)
 	assert(str(carlos_merged.get("cityId", "")) == "salvador", "Expected remote profile city override")
+	assert(str(carlos_merged.get("name", "")) == "Carlão Godot", "Expected custom display_name override")
 	assert(int(carlos_merged.get("commits", 0)) == 42, "Expected GitHub API commit count update")
 	assert(str(nova_merged.get("cityId", "")) == "manaus", "Expected new GitHub member placed in Manaus")
+	assert(str(nova_merged.get("name", "")) == "novadev", "Expected null display_name fallback to github_username")
 	assert(int(commit_merged.get("commits", 0)) == 5, "Expected new GitHub committer added automatically")
 	assert(bot_merged.is_empty(), "Expected bot accounts to be excluded")
 
@@ -155,6 +157,12 @@ func _run_tests() -> void:
 	await process_frame
 	assert(inst.cities.size() >= 27, "Main._ready must load cities")
 	assert(inst.map_world.tiles.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS, "MapWorld must bake tiles")
+
+	# Verify welcome & settings panel UI opens cleanly for logged-in user
+	inst._current_github_login = "carlospess0a"
+	inst._open_settings_panel(true)
+	assert(inst._inspector_panel.visible and inst._active_selection_kind == "settings", "Settings panel must open on fresh login")
+	assert(inst._inspector_body.get_child_count() >= 6, "Settings panel must build name input and action buttons")
 
 	print("ALL GODOT SMOKE TESTS PASSED!")
 	quit(0)

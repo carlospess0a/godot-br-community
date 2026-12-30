@@ -8,6 +8,8 @@ signal github_contributors_loaded(gh_contributors: Array)
 signal realtime_status_changed(connected: bool)
 signal city_saved(city_id: String)
 signal travel_started(city_id: String, duration_sec: float)
+signal fresh_login_completed(github_login: String)
+signal display_name_saved(new_name: String)
 
 const SUPABASE_URL := "https://ynyyusjtacnhfumknrmu.supabase.co"
 const SUPABASE_REALTIME_URL := "wss://ynyyusjtacnhfumknrmu.supabase.co/realtime/v1/websocket"
@@ -117,7 +119,7 @@ func fetch_all_profiles() -> void:
 		return
 	if _http_profiles.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
-	var url := "%s/rest/v1/player_profiles?select=id,github_username,city_id,avatar_url,last_seen_at,travel_from_x,travel_from_y,travel_to_city_id,travel_started_at,travel_arrives_at" % SUPABASE_URL
+	var url := "%s/rest/v1/player_profiles?select=id,github_username,display_name,city_id,avatar_url,last_seen_at,travel_from_x,travel_from_y,travel_to_city_id,travel_started_at,travel_arrives_at" % SUPABASE_URL
 	var headers := PackedStringArray([
 		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
 	])
@@ -261,6 +263,82 @@ func finalize_arrived_city(dest_city_id: String) -> void:
 	)
 
 
+func get_my_saved_display_name() -> String:
+	var user: Dictionary = current_session.get("user", {})
+	var user_id := str(user.get("id", ""))
+	var target_login := current_github_login.strip_edges().to_lower()
+	for prof in remote_profiles:
+		if not (prof is Dictionary):
+			continue
+		var pid := str(prof.get("id", ""))
+		var plogin := str(prof.get("github_username", "")).strip_edges().to_lower()
+		if (not user_id.is_empty() and pid == user_id) or (not target_login.is_empty() and plogin == target_login):
+			var dname = prof.get("display_name", null)
+			if dname != null:
+				return str(dname).strip_edges()
+	return ""
+
+
+func get_default_display_name(current_contributor := {}) -> String:
+	var saved := get_my_saved_display_name()
+	if not saved.is_empty():
+		return saved
+	var contrib_name := str(current_contributor.get("name", "")).strip_edges()
+	if not contrib_name.is_empty():
+		return contrib_name
+	var user: Dictionary = current_session.get("user", {})
+	var meta: Dictionary = user.get("user_metadata", {})
+	var meta_name := str(meta.get("full_name", meta.get("name", ""))).strip_edges()
+	if not meta_name.is_empty():
+		return meta_name
+	return current_github_login
+
+
+func update_my_display_name(new_name: String) -> void:
+	var user: Dictionary = current_session.get("user", {})
+	var user_id := str(user.get("id", ""))
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
+		auth_error.emit("Entre com GitHub primeiro para alterar seu nome.")
+		return
+
+	var clean := new_name.strip_edges()
+	if clean.length() > 32:
+		clean = clean.substr(0, 32).strip_edges()
+	var stored_val: Variant = clean if not clean.is_empty() else null
+
+	var meta: Dictionary = user.get("user_metadata", {})
+	var avatar_url: Variant = meta.get("avatar_url", null)
+	var now_iso := BrazilMap.format_unix_iso_utc(Time.get_unix_time_from_system())
+	var url := "%s/rest/v1/player_profiles?on_conflict=id" % SUPABASE_URL
+	var extra_headers := PackedStringArray([
+		"Prefer: resolution=merge-duplicates,return=representation",
+	])
+	var body := JSON.stringify({
+		"id": user_id,
+		"github_username": current_github_login,
+		"display_name": stored_val,
+		"avatar_url": avatar_url,
+		"last_seen_at": now_iso,
+		"updated_at": now_iso,
+	})
+
+	_authed_request(
+		HTTPClient.METHOD_POST,
+		url,
+		extra_headers,
+		body,
+		func(resp_body: PackedByteArray):
+			_upsert_profile_from_response(resp_body)
+			display_name_saved.emit(clean)
+			fetch_all_profiles(),
+		func(code: int, err_msg: String):
+			if code == 401 and not err_msg.is_empty():
+				auth_error.emit(err_msg)
+			else:
+				auth_error.emit("Não foi possível salvar nome (HTTP %d)." % code)
+	)
+
+
 static func extract_github_login(user: Dictionary) -> String:
 	if user.is_empty():
 		return ""
@@ -351,16 +429,22 @@ static func merge_contributors_with_profiles(
 			continue
 		var prof_city = prof.get("city_id", null)
 		var city_str := str(prof_city).strip_edges() if prof_city != null else ""
+		var prof_dname = prof.get("display_name", null)
+		var dname_str := str(prof_dname).strip_edges() if prof_dname != null else ""
+		if dname_str.length() > 32:
+			dname_str = dname_str.substr(0, 32).strip_edges()
 
 		var existing_idx := _find_index_by_login(merged, gh_login)
 		if existing_idx >= 0:
+			if not dname_str.is_empty():
+				merged[existing_idx]["name"] = dname_str
 			if not city_str.is_empty():
 				merged[existing_idx]["cityId"] = city_str
 			_apply_travel_fields(merged[existing_idx], prof)
 		else:
 			var new_entry := {
 				"id": gh_login.to_lower(),
-				"name": gh_login,
+				"name": dname_str if not dname_str.is_empty() else gh_login,
 				"github": gh_login,
 				"cityId": city_str if not city_str.is_empty() else null,
 				"role": "Membro GitHub",
@@ -613,6 +697,8 @@ func _on_token_response(_result: int, response_code: int, _headers: PackedString
 	var user: Dictionary = current_session.get("user", {})
 	current_github_login = extract_github_login(user)
 	session_changed.emit(current_github_login)
+	if not current_github_login.is_empty():
+		fresh_login_completed.emit(current_github_login)
 	_sync_player_profile()
 	_rejoin_realtime()
 
