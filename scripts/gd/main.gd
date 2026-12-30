@@ -8,6 +8,7 @@ const CONTRIBUTORS_PATH := "res://data/contributors.json"
 @onready var supabase: SupabaseClient = $SupabaseClient
 @onready var ui_layer: CanvasLayer = $UILayer
 
+var base_cities: Array = []
 var cities: Array = []
 var base_contributors: Array = []
 var contributors: Array = []
@@ -45,6 +46,7 @@ var _btn_ranking: Button
 var _btn_fit: Button
 var _btn_zoom_in: Button
 var _btn_zoom_out: Button
+var _btn_add_city: Button
 var _btn_open_git: Button
 var _btn_github_login: Button
 var _btn_my_player: Button
@@ -84,7 +86,12 @@ var _settings_is_welcome := false
 var _pending_welcome_after_gh_check := false
 var _verifying_commit_status := false
 var weather_service: WeatherService
+var city_validator: CityValidator
 var weather_by_city := {}
+
+var _add_city_validate_btn: Button = null
+var _add_city_status_lbl: Label = null
+var _add_city_results_box: VBoxContainer = null
 
 var _labels_dirty := true
 var _last_cam_pos := Vector2(INF, INF)
@@ -109,12 +116,19 @@ func _ready() -> void:
 	weather_service.weather_updated.connect(_on_weather_updated)
 	weather_service.setup_cities(cities)
 
+	city_validator = CityValidator.new()
+	add_child(city_validator)
+	city_validator.validation_finished.connect(_on_city_validation_finished)
+
 	camera.world_tapped.connect(_on_world_tapped)
 	map_world.world_stats_updated.connect(_on_world_stats_updated)
 	map_world.player_arrived.connect(_on_player_arrived)
 	supabase.session_changed.connect(_on_supabase_session_changed)
 	supabase.auth_error.connect(_on_supabase_auth_error)
 	supabase.profiles_loaded.connect(_on_profiles_loaded)
+	supabase.cities_loaded.connect(_on_cities_loaded)
+	supabase.city_created.connect(_on_city_created)
+	supabase.city_create_failed.connect(_on_city_create_failed)
 	supabase.github_contributors_loaded.connect(_on_github_contributors_loaded)
 	supabase.github_contributors_check_finished.connect(_on_github_contributors_check_finished)
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
@@ -161,7 +175,9 @@ func _process(delta: float) -> void:
 func _load_data() -> void:
 	var cities_json: Variant = JSON.parse_string(FileAccess.get_file_as_string(CITIES_PATH))
 	if cities_json is Dictionary:
-		cities = cities_json.get("cities", [])
+		base_cities = cities_json.get("cities", [])
+	cities = base_cities.duplicate(true)
+	city_by_id.clear()
 	for c in cities:
 		city_by_id[str(c["id"])] = c
 
@@ -172,6 +188,14 @@ func _load_data() -> void:
 
 
 func _refresh_world_and_ui() -> void:
+	var prev_city_count := cities.size()
+	cities = SupabaseClient.merge_cities(base_cities, supabase.remote_cities)
+	city_by_id.clear()
+	for c in cities:
+		city_by_id[str(c["id"])] = c
+	if weather_service != null and cities.size() != prev_city_count:
+		weather_service.setup_cities(cities)
+
 	contributors = SupabaseClient.merge_contributors_with_profiles(
 		base_contributors,
 		supabase.remote_profiles,
@@ -375,6 +399,10 @@ func _build_ui() -> void:
 	_btn_zoom_out.pressed.connect(func(): camera.zoom_at_screen_point(0.8, get_viewport_rect().size * 0.5, get_viewport_rect().size))
 	_controls_flow.add_child(_btn_zoom_out)
 
+	_btn_add_city = _make_button("+ CIDADE", Color("#1e293b"), Color("#4ade80"), Color("#14532d"))
+	_btn_add_city.pressed.connect(_open_add_city_panel)
+	_controls_flow.add_child(_btn_add_city)
+
 	_btn_open_git = _make_button("ABRIR GIT", Color("#1e293b"), Color("#eab308"), Color("#334155"))
 	_btn_open_git.pressed.connect(func(): _open_contribute_panel(false))
 	_controls_flow.add_child(_btn_open_git)
@@ -543,6 +571,12 @@ func _build_ui() -> void:
 	_left_total_label.add_theme_color_override("font_color", Color("#4ade80"))
 	_left_total_label.add_theme_font_size_override("font_size", 12)
 	rank_title_box.add_child(_left_total_label)
+
+	var btn_rank_add_city := _make_button("+ CIDADE", Color("#1e293b"), Color("#4ade80"), Color("#14532d"))
+	btn_rank_add_city.custom_minimum_size = Vector2(0, 36)
+	btn_rank_add_city.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn_rank_add_city.pressed.connect(_open_add_city_panel)
+	rank_head.add_child(btn_rank_add_city)
 
 	var btn_close_rank := _make_button("X")
 	btn_close_rank.custom_minimum_size = Vector2(36, 36)
@@ -1053,7 +1087,7 @@ func _fly_camera_to_world_pos(pos: Vector2, target_zoom: float) -> void:
 func _refresh_open_inspector() -> void:
 	if not _inspector_panel.visible:
 		return
-	if _active_selection_kind == "settings" or _active_selection_kind == "contribute":
+	if _active_selection_kind == "settings" or _active_selection_kind == "contribute" or _active_selection_kind == "add_city":
 		return
 	if _active_selection_kind == "city" and city_by_id.has(_active_selection_id):
 		var city: Dictionary = city_by_id[_active_selection_id]
@@ -1626,12 +1660,249 @@ func _open_settings_panel(is_welcome := false) -> void:
 	_inspector_body.add_child(logout_btn)
 
 	call_deferred("_apply_responsive_layout")
-	name_input.call_deferred("grab_focus")
-	name_input.call_deferred("select_all")
+	call_deferred("_safe_focus_line_edit", name_input, true)
 
 
 func _on_profiles_loaded(_profiles: Array) -> void:
 	_refresh_world_and_ui()
+
+
+func _on_cities_loaded(_remote_cities: Array) -> void:
+	_refresh_world_and_ui()
+
+
+func _on_city_created(new_city: Dictionary) -> void:
+	_refresh_world_and_ui()
+	var cid := str(new_city.get("id", ""))
+	var cname := str(new_city.get("name", cid))
+	var cstate := str(new_city.get("state", ""))
+	_show_toast("Cidade %s - %s adicionada ao mapa!" % [cname, cstate])
+	if city_by_id.has(cid):
+		_select_city(city_by_id[cid], _get_city_members(cid))
+
+
+func _on_city_create_failed(message: String) -> void:
+	if is_instance_valid(_add_city_status_lbl):
+		_add_city_status_lbl.text = message
+		_add_city_status_lbl.add_theme_color_override("font_color", Color("#f87171"))
+		_add_city_status_lbl.visible = true
+	else:
+		_show_toast(message)
+
+
+func _find_existing_city(city_name: String, state_uf: String) -> Dictionary:
+	var target_name := CityValidator.normalize_text(city_name)
+	var target_uf := state_uf.strip_edges().to_upper()
+	for c in cities:
+		if CityValidator.normalize_text(str(c.get("name", ""))) == target_name and str(c.get("state", "")).to_upper() == target_uf:
+			return c
+	return {}
+
+
+func _open_add_city_panel() -> void:
+	if _current_github_login.is_empty():
+		_active_selection_kind = "add_city"
+		_active_selection_id = ""
+		map_world.selected_kind = ""
+		map_world.selected_id = ""
+		_labels_dirty = true
+		if _is_mobile_layout():
+			_ranking_panel.visible = false
+		_clear_inspector_body()
+		_inspector_panel.visible = true
+
+		var tag := Label.new()
+		tag.text = "NOVA CIDADE"
+		tag.add_theme_color_override("font_color", Color("#4ade80"))
+		tag.add_theme_font_size_override("font_size", 11)
+		_inspector_body.add_child(tag)
+
+		var title := Label.new()
+		title.text = "Adicionar Cidade ao Mapa"
+		title.add_theme_color_override("font_color", Color("#facc15"))
+		title.add_theme_font_size_override("font_size", 18)
+		_inspector_body.add_child(title)
+
+		var msg := Label.new()
+		msg.text = "Entre com sua conta GitHub (com pelo menos 1 commit no repositório) para validar e cadastrar novas cidades brasileiras."
+		msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		msg.add_theme_color_override("font_color", Color("#cbd5e1"))
+		_inspector_body.add_child(msg)
+
+		var is_mob := _is_mobile_layout()
+		var login_btn := _make_button("ENTRAR GITHUB", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+		login_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+		login_btn.pressed.connect(_on_github_login_pressed)
+		_inspector_body.add_child(login_btn)
+
+		var git_btn := _make_button("ABRIR GIT PARA COMMITAR", Color("#1e293b"), Color("#eab308"), Color("#334155"))
+		git_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+		git_btn.pressed.connect(func(): _open_contribute_panel(false))
+		_inspector_body.add_child(git_btn)
+		call_deferred("_apply_responsive_layout")
+		return
+
+	if not _is_logged_committer():
+		_open_contribute_panel(true)
+		return
+
+	_active_selection_kind = "add_city"
+	_active_selection_id = ""
+	map_world.selected_kind = ""
+	map_world.selected_id = ""
+	_labels_dirty = true
+	if _is_mobile_layout():
+		_ranking_panel.visible = false
+
+	_clear_inspector_body()
+	_inspector_panel.visible = true
+	var is_mob := _is_mobile_layout()
+
+	var tag := Label.new()
+	tag.text = "NOVA CIDADE  •  VALIDAÇÃO IBGE"
+	tag.add_theme_color_override("font_color", Color("#4ade80"))
+	tag.add_theme_font_size_override("font_size", 11)
+	_inspector_body.add_child(tag)
+
+	var title := Label.new()
+	title.text = "Adicionar Cidade do Brasil"
+	title.add_theme_color_override("font_color", Color("#facc15"))
+	title.add_theme_font_size_override("font_size", 18)
+	_inspector_body.add_child(title)
+
+	var desc := Label.new()
+	desc.text = "O sistema consulta o IBGE e o geocódigo oficial para confirmar se o município existe antes de liberá-lo no mapa."
+	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc.add_theme_color_override("font_color", Color("#cbd5e1"))
+	desc.add_theme_font_size_override("font_size", 12)
+	_inspector_body.add_child(desc)
+
+	var name_input := LineEdit.new()
+	name_input.placeholder_text = "Nome da cidade (ex: Gravatá, Caruaru)"
+	name_input.max_length = 60
+	name_input.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	name_input.add_theme_font_size_override("font_size", 16 if is_mob else 14)
+	_inspector_body.add_child(name_input)
+
+	var uf_opt := OptionButton.new()
+	uf_opt.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+	uf_opt.add_item("UF: Qualquer estado")
+	uf_opt.set_item_metadata(0, "")
+	for i in range(1, CityValidator.UF_LIST.size()):
+		var uf := CityValidator.UF_LIST[i]
+		uf_opt.add_item("UF: " + uf)
+		uf_opt.set_item_metadata(i, uf)
+	_inspector_body.add_child(uf_opt)
+
+	_add_city_validate_btn = _make_button("VALIDAR CIDADE NO IBGE", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
+	_add_city_validate_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 36)
+	_inspector_body.add_child(_add_city_validate_btn)
+
+	_add_city_status_lbl = Label.new()
+	_add_city_status_lbl.visible = false
+	_add_city_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_add_city_status_lbl.add_theme_font_size_override("font_size", 12)
+	_inspector_body.add_child(_add_city_status_lbl)
+
+	_add_city_results_box = VBoxContainer.new()
+	_add_city_results_box.add_theme_constant_override("separation", 6)
+	_inspector_body.add_child(_add_city_results_box)
+
+	var run_validation := func():
+		var q := name_input.text.strip_edges()
+		if q.length() < 2:
+			_add_city_status_lbl.text = "Digite o nome do município (mínimo 2 letras)."
+			_add_city_status_lbl.add_theme_color_override("font_color", Color("#f87171"))
+			_add_city_status_lbl.visible = true
+			return
+		for ch in _add_city_results_box.get_children():
+			_add_city_results_box.remove_child(ch)
+			ch.queue_free()
+		_add_city_validate_btn.disabled = true
+		_add_city_validate_btn.text = "VALIDANDO NO IBGE..."
+		_add_city_status_lbl.text = "Consultando IBGE e localizando coordenadas..."
+		_add_city_status_lbl.add_theme_color_override("font_color", Color("#94a3b8"))
+		_add_city_status_lbl.visible = true
+		var uf_val := str(uf_opt.get_selected_metadata())
+		city_validator.validate_city(q, uf_val)
+
+	_add_city_validate_btn.pressed.connect(run_validation)
+	name_input.text_submitted.connect(func(_txt: String): run_validation.call())
+
+	call_deferred("_apply_responsive_layout")
+	call_deferred("_safe_focus_line_edit", name_input, false)
+
+
+func _on_city_validation_finished(ok: bool, candidates: Array, error_msg: String) -> void:
+	if is_instance_valid(_add_city_validate_btn):
+		_add_city_validate_btn.disabled = false
+		_add_city_validate_btn.text = "VALIDAR CIDADE NO IBGE"
+	if not is_instance_valid(_add_city_status_lbl) or not is_instance_valid(_add_city_results_box):
+		return
+
+	for ch in _add_city_results_box.get_children():
+		_add_city_results_box.remove_child(ch)
+		ch.queue_free()
+
+	if not ok or candidates.is_empty():
+		_add_city_status_lbl.text = error_msg if not error_msg.is_empty() else "Cidade não encontrada."
+		_add_city_status_lbl.add_theme_color_override("font_color", Color("#f87171"))
+		_add_city_status_lbl.visible = true
+		call_deferred("_apply_responsive_layout")
+		return
+
+	_add_city_status_lbl.text = "%d %s:" % [candidates.size(), "município encontrado" if candidates.size() == 1 else "municípios encontrados"]
+	_add_city_status_lbl.add_theme_color_override("font_color", Color("#4ade80"))
+	_add_city_status_lbl.visible = true
+
+	var is_mob := _is_mobile_layout()
+	for cand in candidates:
+		var cname := str(cand.get("name", ""))
+		var cstate := str(cand.get("state", ""))
+		var cregion := str(cand.get("region", ""))
+		var existing := _find_existing_city(cname, cstate)
+
+		var card := _make_panel(Color("#0b1320"), Color("#eab308") if not existing.is_empty() else Color("#22c55e"), 1, 5, false)
+		_add_city_results_box.add_child(card)
+		var m := MarginContainer.new()
+		m.add_theme_constant_override("margin_left", 8)
+		m.add_theme_constant_override("margin_right", 8)
+		m.add_theme_constant_override("margin_top", 6)
+		m.add_theme_constant_override("margin_bottom", 6)
+		card.add_child(m)
+		var vb := VBoxContainer.new()
+		vb.add_theme_constant_override("separation", 4)
+		m.add_child(vb)
+
+		var head := Label.new()
+		head.text = "%s - %s (%s)" % [cname, cstate, cregion]
+		head.add_theme_color_override("font_color", Color("#facc15"))
+		head.add_theme_font_size_override("font_size", 14)
+		head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vb.add_child(head)
+
+		var meta := Label.new()
+		meta.text = "IBGE #%d  •  Lat %.3f, Lon %.3f" % [int(cand.get("ibge_id", 0)), float(cand.get("lat", 0.0)), float(cand.get("lon", 0.0))]
+		meta.add_theme_color_override("font_color", Color("#94a3b8"))
+		meta.add_theme_font_size_override("font_size", 11)
+		vb.add_child(meta)
+
+		if not existing.is_empty():
+			var exist_btn := _make_button("JÁ NO MAPA • VER %s" % cname.to_upper())
+			exist_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 32)
+			exist_btn.pressed.connect(func(): _select_city(existing, _get_city_members(str(existing["id"]))))
+			vb.add_child(exist_btn)
+		else:
+			var add_btn := _make_button("ADICIONAR %s - %s" % [cname.to_upper(), cstate], Color("#15803d"), Color("#4ade80"), Color("#166534"))
+			add_btn.custom_minimum_size = Vector2(0, 44 if is_mob else 34)
+			add_btn.pressed.connect(func():
+				add_btn.disabled = true
+				add_btn.text = "SALVANDO..."
+				supabase.create_city(cand)
+			)
+			vb.add_child(add_btn)
+
+	call_deferred("_apply_responsive_layout")
 
 
 func _on_github_contributors_loaded(_gh_contributors: Array) -> void:
@@ -1757,6 +2028,13 @@ func _clear_inspector_body() -> void:
 	for child in _inspector_body.get_children():
 		_inspector_body.remove_child(child)
 		child.queue_free()
+
+
+func _safe_focus_line_edit(ctrl: LineEdit, do_select := false) -> void:
+	if is_instance_valid(ctrl) and ctrl.is_inside_tree() and ctrl.is_visible_in_tree():
+		ctrl.grab_focus()
+		if do_select:
+			ctrl.select_all()
 
 
 func _add_meta_row(label_text: String, val_text: String) -> void:

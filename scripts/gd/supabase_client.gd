@@ -8,6 +8,9 @@ signal github_contributors_loaded(gh_contributors: Array)
 signal github_contributors_check_finished(ok: bool)
 signal realtime_status_changed(connected: bool)
 signal city_saved(city_id: String)
+signal cities_loaded(cities: Array)
+signal city_created(city: Dictionary)
+signal city_create_failed(message: String)
 signal travel_started(city_id: String, duration_sec: float)
 signal fresh_login_completed(github_login: String)
 signal display_name_saved(new_name: String)
@@ -24,6 +27,7 @@ const LOCAL_PORTS: Array[int] = [54329, 54330, 54331, 54332]
 var current_session := {}
 var current_github_login := ""
 var remote_profiles: Array = []
+var remote_cities: Array = []
 var github_contributors: Array = []
 var base_contributors_ref: Array = []
 var github_contributors_loaded_once := false
@@ -33,6 +37,7 @@ var _tcp_server: TCPServer = null
 var _callback_port := 0
 var _http_auth: HTTPRequest = null
 var _http_profiles: HTTPRequest = null
+var _http_cities: HTTPRequest = null
 var _http_github: HTTPRequest = null
 var _is_refreshing := false
 var _refresh_waiters: Array[Callable] = []
@@ -44,9 +49,11 @@ var _ws_ref := 1
 var _heartbeat_timer := 0.0
 var _reconnect_timer := 0.0
 var _poll_timer := 0.0
+var _cities_poll_timer := 0.0
 var _gh_poll_timer := 0.0
 var _refresh_timer := 0.0
 var _last_profiles_raw := ""
+var _last_cities_raw := ""
 var _last_gh_raw := ""
 
 
@@ -57,6 +64,9 @@ func _ready() -> void:
 	_http_profiles = HTTPRequest.new()
 	_http_profiles.accept_gzip = false
 	add_child(_http_profiles)
+	_http_cities = HTTPRequest.new()
+	_http_cities.accept_gzip = false
+	add_child(_http_cities)
 	_http_github = HTTPRequest.new()
 	_http_github.accept_gzip = false
 	add_child(_http_github)
@@ -66,6 +76,7 @@ func _ready() -> void:
 		_check_web_oauth_callback()
 
 	fetch_all_profiles()
+	fetch_all_cities()
 	fetch_github_contributors()
 	_connect_realtime()
 
@@ -78,6 +89,11 @@ func _process(delta: float) -> void:
 	if _poll_timer >= 15.0:
 		_poll_timer = 0.0
 		fetch_all_profiles()
+
+	_cities_poll_timer += delta
+	if _cities_poll_timer >= 45.0:
+		_cities_poll_timer = 0.0
+		fetch_all_cities()
 
 	_gh_poll_timer += delta
 	if _gh_poll_timer >= 90.0:
@@ -132,6 +148,123 @@ func fetch_all_profiles() -> void:
 	])
 	_http_profiles.request_completed.connect(_on_profiles_fetched, CONNECT_ONE_SHOT)
 	_http_profiles.request(url, headers, HTTPClient.METHOD_GET)
+
+
+func fetch_all_cities() -> void:
+	if _http_cities == null:
+		return
+	if _http_cities.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var url := "%s/rest/v1/cities?select=id,name,state,region,lat,lon,ibge_id,is_capital&order=created_at.asc" % SUPABASE_URL
+	var headers := PackedStringArray([
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+	])
+	if not _http_cities.request_completed.is_connected(_on_cities_fetched):
+		_http_cities.request_completed.connect(_on_cities_fetched, CONNECT_ONE_SHOT)
+	_http_cities.request(url, headers, HTTPClient.METHOD_GET)
+
+
+func create_city(city_data: Dictionary) -> void:
+	var user: Dictionary = current_session.get("user", {})
+	var user_id := str(user.get("id", ""))
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
+		city_create_failed.emit("Entre com GitHub primeiro para adicionar uma cidade.")
+		return
+	if not has_github_commit(current_github_login, base_contributors_ref):
+		city_create_failed.emit("Você precisa de pelo menos 1 commit em main para adicionar cidades.")
+		return
+
+	var cid := str(city_data.get("id", "")).strip_edges()
+	var cname := str(city_data.get("name", "")).strip_edges()
+	var cstate := str(city_data.get("state", "")).strip_edges().to_upper()
+	var cregion := str(city_data.get("region", "")).strip_edges()
+	var clat := float(city_data.get("lat", 0.0))
+	var clon := float(city_data.get("lon", 0.0))
+	var ibge_id := int(city_data.get("ibge_id", 0))
+	if cid.is_empty() or cname.is_empty() or cstate.length() != 2 or cregion.is_empty() or ibge_id <= 0:
+		city_create_failed.emit("Dados inválidos da cidade.")
+		return
+
+	var url := "%s/rest/v1/cities" % SUPABASE_URL
+	var extra_headers := PackedStringArray([
+		"Prefer: return=representation",
+	])
+	var body := JSON.stringify({
+		"id": cid,
+		"name": cname,
+		"state": cstate,
+		"region": cregion,
+		"lat": clat,
+		"lon": clon,
+		"ibge_id": ibge_id,
+		"is_capital": false,
+		"created_by": user_id,
+	})
+	_authed_request(
+		HTTPClient.METHOD_POST,
+		url,
+		extra_headers,
+		body,
+		func(resp_body: PackedByteArray):
+			var text := resp_body.get_string_from_utf8().strip_edges()
+			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
+			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
+				var normalized := _normalize_remote_city(parsed[0])
+				_upsert_local_city(parsed[0])
+				city_created.emit(normalized)
+			else:
+				city_created.emit(city_data)
+			fetch_all_cities(),
+		func(code: int, err_msg: String):
+			if code == 409:
+				city_create_failed.emit("%s - %s já existe no mapa!" % [cname, cstate])
+				fetch_all_cities()
+			elif code == 401 and not err_msg.is_empty():
+				city_create_failed.emit(err_msg)
+			else:
+				city_create_failed.emit("Não foi possível salvar cidade (HTTP %d)." % code)
+	)
+
+
+static func merge_cities(base_cities: Array, remote_list: Array) -> Array:
+	var merged: Array = []
+	var seen_ids := {}
+	var seen_keys := {}
+	for c in base_cities:
+		if not (c is Dictionary):
+			continue
+		var copy: Dictionary = (c as Dictionary).duplicate(true)
+		var cid := str(copy.get("id", ""))
+		var key := "%s|%s" % [CityValidator.normalize_text(str(copy.get("name", ""))), str(copy.get("state", "")).to_upper()]
+		seen_ids[cid] = true
+		seen_keys[key] = true
+		merged.append(copy)
+
+	for rc in remote_list:
+		if not (rc is Dictionary):
+			continue
+		var norm := _normalize_remote_city(rc)
+		var cid := str(norm.get("id", ""))
+		var key := "%s|%s" % [CityValidator.normalize_text(str(norm.get("name", ""))), str(norm.get("state", "")).to_upper()]
+		if cid.is_empty() or seen_ids.has(cid) or seen_keys.has(key):
+			continue
+		seen_ids[cid] = true
+		seen_keys[key] = true
+		merged.append(norm)
+	return merged
+
+
+static func _normalize_remote_city(rc: Dictionary) -> Dictionary:
+	return {
+		"id": str(rc.get("id", "")),
+		"name": str(rc.get("name", "")),
+		"state": str(rc.get("state", "")),
+		"region": str(rc.get("region", "")),
+		"lat": float(rc.get("lat", 0.0)),
+		"lon": float(rc.get("lon", 0.0)),
+		"isCapital": bool(rc.get("is_capital", rc.get("isCapital", false))),
+		"ibge_id": int(rc.get("ibge_id", 0)),
+	}
 
 
 func fetch_github_contributors(force := false) -> void:
@@ -548,6 +681,34 @@ func _upsert_local_profile(record: Dictionary) -> void:
 	profiles_loaded.emit(remote_profiles)
 
 
+func _on_cities_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code < 200 or code >= 300 or body.is_empty():
+		return
+	var text := body.get_string_from_utf8().strip_edges()
+	if text.is_empty() or text == _last_cities_raw:
+		return
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Array:
+		_last_cities_raw = text
+		remote_cities = parsed
+		cities_loaded.emit(remote_cities)
+
+
+func _upsert_local_city(record: Dictionary) -> void:
+	var rec_id := str(record.get("id", ""))
+	if rec_id.is_empty():
+		return
+	var found := false
+	for i in range(remote_cities.size()):
+		if str(remote_cities[i].get("id", "")) == rec_id:
+			remote_cities[i] = record
+			found = true
+			break
+	if not found:
+		remote_cities.append(record)
+	cities_loaded.emit(remote_cities)
+
+
 func _connect_realtime() -> void:
 	_ws_joined = false
 	_heartbeat_timer = 0.0
@@ -624,6 +785,25 @@ func _send_phx_join() -> void:
 		"ref": ref_id,
 		"join_ref": ref_id,
 	})
+	var cities_ref := _next_ref()
+	_send_ws_json({
+		"topic": "realtime:public:cities",
+		"event": "phx_join",
+		"payload": {
+			"config": {
+				"postgres_changes": [
+					{
+						"event": "*",
+						"schema": "public",
+						"table": "cities",
+					}
+				]
+			},
+			"access_token": token,
+		},
+		"ref": cities_ref,
+		"join_ref": cities_ref,
+	})
 
 
 func _handle_realtime_packet(raw_json: String) -> void:
@@ -634,11 +814,18 @@ func _handle_realtime_packet(raw_json: String) -> void:
 	if event_name == "postgres_changes":
 		var payload: Dictionary = parsed.get("payload", {})
 		var data: Dictionary = payload.get("data", {})
+		var table := str(data.get("table", ""))
 		var record: Variant = data.get("record", null)
-		if record is Dictionary and not record.is_empty():
-			_upsert_local_profile(record)
+		if table == "cities":
+			if record is Dictionary and not record.is_empty():
+				_upsert_local_city(record)
+			else:
+				fetch_all_cities()
 		else:
-			fetch_all_profiles()
+			if record is Dictionary and not record.is_empty():
+				_upsert_local_profile(record)
+			else:
+				fetch_all_profiles()
 
 
 func _send_ws_json(obj: Dictionary) -> void:

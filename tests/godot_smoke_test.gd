@@ -215,5 +215,31 @@ func _run_tests() -> void:
 	assert(inst.map_world.get_visible_city_labels(1.0).size() == cities.size(), "Zoomed-in view must show all city labels")
 	print("Perf smoke: get_base_grid=%dms, incremental setup_world=%dms" % [t1 - t0, t2 - t1])
 
+	# Verify CityValidator IBGE + Geocoding + Supabase merge_cities
+	assert(CityValidator.to_slug("São José dos Campos") == "sao-jose-dos-campos", "Slugify must normalize Portuguese accents")
+	assert(CityValidator.build_city_id("Gravatá", "PE") == "gravata-pe", "City ID must combine slug and UF")
+	var ibge_single := {"id": 2606408, "nome": "Gravatá", "microrregiao": {"mesorregiao": {"UF": {"sigla": "PE", "nome": "Pernambuco", "regiao": {"nome": "Nordeste"}}}}}
+	var cands := CityValidator.extract_ibge_candidates(ibge_single)
+	assert(cands.size() == 1 and str(cands[0]["state"]) == "PE", "Must extract IBGE municipality metadata")
+	assert(CityValidator.extract_ibge_candidates([]).is_empty(), "Non-existent city must return empty candidates")
+
+	var geo_sample := [
+		{"name": "Gravatá", "country_code": "BR", "admin1": "Alagoas", "admin2": "Batalha", "feature_code": "PPL", "latitude": -9.65, "longitude": -37.08, "population": 100},
+		{"name": "Gravatá", "country_code": "BR", "admin1": "Pernambuco", "admin2": "Gravatá", "feature_code": "PPL", "latitude": -8.20111, "longitude": -35.56472, "population": 92429},
+		{"name": "Gravata", "country_code": "US", "admin1": "Texas", "feature_code": "PPL", "latitude": 30.0, "longitude": -97.0, "population": 50000},
+	]
+	var validated := CityValidator.match_geocoding_for_candidates(cands, geo_sample)
+	assert(validated.size() == 1 and str(validated[0]["id"]) == "gravata-pe", "Must match Gravatá - PE and ignore wrong state/country")
+
+	var merged_cities := SupabaseClient.merge_cities(cities, [
+		{"id": "recife-dup", "name": "Recife", "state": "PE", "region": "Nordeste", "lat": -8.05, "lon": -34.88, "ibge_id": 2611606, "is_capital": true},
+		validated[0],
+	])
+	assert(merged_cities.size() == cities.size() + 1, "merge_cities must deduplicate Recife and append Gravatá")
+
+	inst._open_add_city_panel()
+	assert(inst._inspector_panel.visible and inst._active_selection_kind == "add_city", "Add city panel must open for logged committer")
+	await process_frame
+
 	print("ALL GODOT SMOKE TESTS PASSED!")
 	quit(0)
