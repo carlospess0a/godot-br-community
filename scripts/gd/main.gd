@@ -9,12 +9,17 @@ const CONTRIBUTORS_PATH := "res://data/contributors.json"
 @onready var ui_layer: CanvasLayer = $UILayer
 
 var cities: Array = []
+var base_contributors: Array = []
 var contributors: Array = []
 var city_by_id := {}
 
+var _ui_root: Control
+var _ui_font: SystemFont
+var _city_labels_overlay: Control
+var _city_label_pool: Array[Label] = []
+
 var _topbar: PanelContainer
-var _main_row: HBoxContainer
-var _controls_flow: HFlowContainer
+var _main_row: BoxContainer
 var _search_input: LineEdit
 var _btn_ranking: Button
 var _btn_fit: Button
@@ -23,6 +28,7 @@ var _btn_zoom_out: Button
 var _btn_github_login: Button
 var _btn_my_player: Button
 var _btn_github_logout: Button
+var _realtime_badge: Label
 
 var _stat_players_val: Label
 var _stat_cities_val: Label
@@ -40,20 +46,37 @@ var _clearing_label: Label
 var _pending_panel: PanelContainer
 var _pending_list: HFlowContainer
 
+var _toast_panel: PanelContainer
+var _toast_label: Label
+var _toast_timer := 0.0
+
 var _current_github_login := ""
 var _current_login_contributor := {}
+var _active_selection_kind := ""
+var _active_selection_id := ""
 
 
 func _ready() -> void:
 	_load_data()
 	_build_ui()
-	_populate_data()
+	_refresh_world_and_ui()
 
 	camera.world_tapped.connect(_on_world_tapped)
 	supabase.session_changed.connect(_on_supabase_session_changed)
 	supabase.auth_error.connect(_on_supabase_auth_error)
+	supabase.profiles_loaded.connect(_on_profiles_loaded)
+	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
+	supabase.city_saved.connect(_on_city_saved)
 	get_viewport().size_changed.connect(_apply_responsive_layout)
 	_apply_responsive_layout()
+
+
+func _process(delta: float) -> void:
+	_update_screen_city_labels()
+	if _toast_timer > 0.0:
+		_toast_timer -= delta
+		if _toast_timer <= 0.0:
+			_toast_panel.visible = false
 
 
 func _load_data() -> void:
@@ -65,10 +88,16 @@ func _load_data() -> void:
 
 	var contrib_json: Variant = JSON.parse_string(FileAccess.get_file_as_string(CONTRIBUTORS_PATH))
 	if contrib_json is Dictionary:
-		contributors = contrib_json.get("contributors", [])
+		base_contributors = contrib_json.get("contributors", [])
+	contributors = base_contributors.duplicate(true)
 
 
-func _populate_data() -> void:
+func _refresh_world_and_ui() -> void:
+	contributors = SupabaseClient.merge_contributors_with_profiles(base_contributors, supabase.remote_profiles)
+	if not _current_github_login.is_empty():
+		_current_login_contributor = SupabaseClient.match_contributor_for_login(_current_github_login, contributors)
+		_btn_my_player.text = "@%s ✓" % _current_github_login if not _current_login_contributor.is_empty() else "@" + _current_github_login
+
 	var stats := map_world.setup_world(cities, contributors)
 
 	var occupied := {}
@@ -85,48 +114,91 @@ func _populate_data() -> void:
 
 	var pct := float(stats.get("cleared_percent", 0.0))
 	var cleared_tiles := int(stats.get("cleared_tiles", 0))
-	_clearing_label.text = "Area aberta: %.1f%% (%d tiles)" % [pct, cleared_tiles]
+	_clearing_label.text = "Área aberta: %.1f%% (%d tiles)" % [pct, cleared_tiles]
+	_left_total_label.text = "%d %s na comunidade" % [contributors.size(), "jogador" if contributors.size() == 1 else "jogadores"]
 
-	_left_total_label.text = "%d %s" % [contributors.size(), "jogador" if contributors.size() == 1 else "jogadores"]
 	_rebuild_ranking()
 	_rebuild_pending_dock()
+	_refresh_open_inspector()
 
 
 func _build_ui() -> void:
-	var root := Control.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ui_layer.add_child(root)
+	_ui_font = SystemFont.new()
+	_ui_font.font_names = PackedStringArray(["Segoe UI", "Inter", "Ubuntu", "Helvetica Neue", "Arial", "sans-serif"])
+	_ui_font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	_ui_font.hinting = TextServer.HINTING_LIGHT
+	_ui_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+
+	var theme := _create_ui_theme()
+
+	_ui_root = Control.new()
+	_ui_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_ui_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_root.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_ui_root.theme = theme
+	ui_layer.add_child(_ui_root)
+
+	# Screen-space sharp city labels overlay (underneath HUD panels)
+	_city_labels_overlay = Control.new()
+	_city_labels_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_city_labels_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_root.add_child(_city_labels_overlay)
 
 	# Topbar
-	_topbar = _make_panel(Color("#111c2e"), Color("#334155"), 2)
+	_topbar = _make_panel(Color(0.055, 0.09, 0.16, 0.96), Color("#263549"), 2, 0)
 	_topbar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	_topbar.mouse_filter = Control.MOUSE_FILTER_STOP
-	root.add_child(_topbar)
+	_ui_root.add_child(_topbar)
 
 	var top_margin := MarginContainer.new()
-	top_margin.add_theme_constant_override("margin_left", 12)
-	top_margin.add_theme_constant_override("margin_right", 12)
+	top_margin.add_theme_constant_override("margin_left", 14)
+	top_margin.add_theme_constant_override("margin_right", 14)
 	top_margin.add_theme_constant_override("margin_top", 8)
 	top_margin.add_theme_constant_override("margin_bottom", 8)
 	_topbar.add_child(top_margin)
 
-	_main_row = HBoxContainer.new()
+	_main_row = BoxContainer.new()
 	_main_row.add_theme_constant_override("separation", 12)
 	top_margin.add_child(_main_row)
 
+	var brand_wrap := HBoxContainer.new()
+	brand_wrap.add_theme_constant_override("separation", 10)
+	brand_wrap.alignment = BoxContainer.ALIGNMENT_CENTER
+	_main_row.add_child(brand_wrap)
+
+	var badge := _make_panel(Color("#15803d"), Color("#facc15"), 2, 4)
+	badge.custom_minimum_size = Vector2(36, 36)
+	brand_wrap.add_child(badge)
+	var badge_lbl := Label.new()
+	badge_lbl.text = "BR"
+	badge_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	badge_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	badge_lbl.add_theme_color_override("font_color", Color("#fef08a"))
+	badge_lbl.add_theme_font_size_override("font_size", 14)
+	badge.add_child(badge_lbl)
+
 	var brand_box := VBoxContainer.new()
-	brand_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_main_row.add_child(brand_box)
+	brand_box.add_theme_constant_override("separation", 1)
+	brand_wrap.add_child(brand_box)
+
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 8)
+	brand_box.add_child(title_row)
 
 	var title_lbl := Label.new()
 	title_lbl.text = "GODOT BR COMMUNITY"
 	title_lbl.add_theme_color_override("font_color", Color("#facc15"))
 	title_lbl.add_theme_font_size_override("font_size", 16)
-	brand_box.add_child(title_lbl)
+	title_row.add_child(title_lbl)
+
+	_realtime_badge = Label.new()
+	_realtime_badge.text = "● CONECTANDO"
+	_realtime_badge.add_theme_color_override("font_color", Color("#94a3b8"))
+	_realtime_badge.add_theme_font_size_override("font_size", 11)
+	title_row.add_child(_realtime_badge)
 
 	var sub_lbl := Label.new()
-	sub_lbl.text = "Mapa do Brasil em pixel art - cada commit ganha um personagem"
+	sub_lbl.text = "Mapa do Brasil em pixel art — cada membro escolhe sua cidade ao vivo"
 	sub_lbl.add_theme_color_override("font_color", Color("#94a3b8"))
 	sub_lbl.add_theme_font_size_override("font_size", 12)
 	brand_box.add_child(sub_lbl)
@@ -138,63 +210,66 @@ func _build_ui() -> void:
 	_stat_cities_val = _add_stat_pill(stats_box, "CIDADES")
 	_stat_commits_val = _add_stat_pill(stats_box, "COMMITS")
 
-	_controls_flow = HFlowContainer.new()
-	_controls_flow.add_theme_constant_override("h_separation", 6)
-	_controls_flow.add_theme_constant_override("v_separation", 6)
-	_controls_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_main_row.add_child(_controls_flow)
+	var controls_flow := HFlowContainer.new()
+	controls_flow.add_theme_constant_override("h_separation", 6)
+	controls_flow.add_theme_constant_override("v_separation", 6)
+	controls_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	controls_flow.alignment = FlowContainer.ALIGNMENT_END
+	_main_row.add_child(controls_flow)
 
 	_search_input = LineEdit.new()
-	_search_input.placeholder_text = "Buscar dev ou cidade..."
-	_search_input.custom_minimum_size = Vector2(180, 32)
+	_search_input.placeholder_text = "Buscar jogador ou cidade..."
+	_search_input.custom_minimum_size = Vector2(200, 34)
 	_search_input.text_changed.connect(func(txt: String): map_world.search_query = txt)
 	_search_input.text_submitted.connect(_on_search_submitted)
-	_controls_flow.add_child(_search_input)
+	controls_flow.add_child(_search_input)
 
 	_btn_ranking = _make_button("RANKING")
 	_btn_ranking.pressed.connect(func(): _set_ranking_visible(not _ranking_panel.visible))
-	_controls_flow.add_child(_btn_ranking)
+	controls_flow.add_child(_btn_ranking)
 
 	_btn_fit = _make_button("CENTRALIZAR")
 	_btn_fit.pressed.connect(func(): camera.fly_to_viewport_fit(get_viewport_rect().size))
-	_controls_flow.add_child(_btn_fit)
+	controls_flow.add_child(_btn_fit)
 
 	_btn_zoom_in = _make_button("+")
+	_btn_zoom_in.custom_minimum_size = Vector2(34, 34)
 	_btn_zoom_in.pressed.connect(func(): camera.zoom_at_screen_point(1.25, get_viewport_rect().size * 0.5, get_viewport_rect().size))
-	_controls_flow.add_child(_btn_zoom_in)
+	controls_flow.add_child(_btn_zoom_in)
 
 	_btn_zoom_out = _make_button("-")
+	_btn_zoom_out.custom_minimum_size = Vector2(34, 34)
 	_btn_zoom_out.pressed.connect(func(): camera.zoom_at_screen_point(0.8, get_viewport_rect().size * 0.5, get_viewport_rect().size))
-	_controls_flow.add_child(_btn_zoom_out)
+	controls_flow.add_child(_btn_zoom_out)
 
-	_btn_github_login = _make_button("ENTRAR GITHUB", Color("#14532d"), Color("#22c55e"))
+	_btn_github_login = _make_button("ENTRAR GITHUB", Color("#15803d"), Color("#4ade80"), Color("#166534"))
 	_btn_github_login.pressed.connect(_on_github_login_pressed)
-	_controls_flow.add_child(_btn_github_login)
+	controls_flow.add_child(_btn_github_login)
 
-	_btn_my_player = _make_button("@player", Color("#1e3a8a"), Color("#38bdf8"))
+	_btn_my_player = _make_button("@player", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
 	_btn_my_player.visible = false
 	_btn_my_player.pressed.connect(_focus_logged_player)
-	_controls_flow.add_child(_btn_my_player)
+	controls_flow.add_child(_btn_my_player)
 
 	_btn_github_logout = _make_button("SAIR")
 	_btn_github_logout.visible = false
 	_btn_github_logout.pressed.connect(func(): supabase.sign_out())
-	_controls_flow.add_child(_btn_github_logout)
+	controls_flow.add_child(_btn_github_logout)
 
 	# Left Panel: Jogadores & Ranking
-	_ranking_panel = _make_panel(Color(0.067, 0.11, 0.18, 0.94), Color("#334155"), 2)
+	_ranking_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.94), Color("#263549"), 2, 6)
 	_ranking_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	root.add_child(_ranking_panel)
+	_ui_root.add_child(_ranking_panel)
 
 	var rank_margin := MarginContainer.new()
-	rank_margin.add_theme_constant_override("margin_left", 10)
-	rank_margin.add_theme_constant_override("margin_right", 10)
-	rank_margin.add_theme_constant_override("margin_top", 10)
-	rank_margin.add_theme_constant_override("margin_bottom", 10)
+	rank_margin.add_theme_constant_override("margin_left", 12)
+	rank_margin.add_theme_constant_override("margin_right", 12)
+	rank_margin.add_theme_constant_override("margin_top", 12)
+	rank_margin.add_theme_constant_override("margin_bottom", 12)
 	_ranking_panel.add_child(rank_margin)
 
 	var rank_col := VBoxContainer.new()
-	rank_col.add_theme_constant_override("separation", 8)
+	rank_col.add_theme_constant_override("separation", 10)
 	rank_margin.add_child(rank_col)
 
 	var rank_head := HBoxContainer.new()
@@ -202,21 +277,23 @@ func _build_ui() -> void:
 
 	var rank_title_box := VBoxContainer.new()
 	rank_title_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rank_title_box.add_theme_constant_override("separation", 2)
 	rank_head.add_child(rank_title_box)
 
 	var rank_title := Label.new()
 	rank_title.text = "JOGADORES & RANKING"
 	rank_title.add_theme_color_override("font_color", Color("#facc15"))
-	rank_title.add_theme_font_size_override("font_size", 13)
+	rank_title.add_theme_font_size_override("font_size", 14)
 	rank_title_box.add_child(rank_title)
 
 	_left_total_label = Label.new()
 	_left_total_label.text = "0 jogadores"
-	_left_total_label.add_theme_color_override("font_color", Color("#22c55e"))
+	_left_total_label.add_theme_color_override("font_color", Color("#4ade80"))
 	_left_total_label.add_theme_font_size_override("font_size", 12)
 	rank_title_box.add_child(_left_total_label)
 
 	var btn_close_rank := _make_button("X")
+	btn_close_rank.custom_minimum_size = Vector2(28, 28)
 	btn_close_rank.pressed.connect(func(): _set_ranking_visible(false))
 	rank_head.add_child(btn_close_rank)
 
@@ -230,16 +307,16 @@ func _build_ui() -> void:
 	rank_scroll.add_child(_ranking_list)
 
 	# Inspector Panel
-	_inspector_panel = _make_panel(Color(0.067, 0.11, 0.18, 0.96), Color("#facc15"), 3)
+	_inspector_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.96), Color("#facc15"), 2, 6)
 	_inspector_panel.visible = false
 	_inspector_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	root.add_child(_inspector_panel)
+	_ui_root.add_child(_inspector_panel)
 
 	var insp_margin := MarginContainer.new()
-	insp_margin.add_theme_constant_override("margin_left", 12)
-	insp_margin.add_theme_constant_override("margin_right", 12)
+	insp_margin.add_theme_constant_override("margin_left", 14)
+	insp_margin.add_theme_constant_override("margin_right", 14)
 	insp_margin.add_theme_constant_override("margin_top", 12)
-	insp_margin.add_theme_constant_override("margin_bottom", 12)
+	insp_margin.add_theme_constant_override("margin_bottom", 14)
 	_inspector_panel.add_child(insp_margin)
 
 	var insp_wrap := VBoxContainer.new()
@@ -249,11 +326,15 @@ func _build_ui() -> void:
 	var insp_top := HBoxContainer.new()
 	insp_wrap.add_child(insp_top)
 
-	var insp_spacer := Control.new()
-	insp_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	insp_top.add_child(insp_spacer)
+	var insp_hint := Label.new()
+	insp_hint.text = "INSPETOR"
+	insp_hint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	insp_hint.add_theme_color_override("font_color", Color("#94a3b8"))
+	insp_hint.add_theme_font_size_override("font_size", 11)
+	insp_top.add_child(insp_hint)
 
-	var btn_close_insp := _make_button("X", Color("#dc2626"), Color("#fecaca"))
+	var btn_close_insp := _make_button("X", Color("#b91c1c"), Color("#fca5a5"), Color("#991b1b"))
+	btn_close_insp.custom_minimum_size = Vector2(28, 28)
 	btn_close_insp.pressed.connect(_clear_selection)
 	insp_top.add_child(btn_close_insp)
 
@@ -263,34 +344,34 @@ func _build_ui() -> void:
 
 	_inspector_body = VBoxContainer.new()
 	_inspector_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_inspector_body.add_theme_constant_override("separation", 8)
+	_inspector_body.add_theme_constant_override("separation", 10)
 	insp_scroll.add_child(_inspector_body)
 
 	# Legend Card
-	_legend_panel = _make_panel(Color(0.067, 0.11, 0.18, 0.92), Color("#334155"), 2)
+	_legend_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.93), Color("#263549"), 2, 6)
 	_legend_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	root.add_child(_legend_panel)
+	_ui_root.add_child(_legend_panel)
 
 	var leg_margin := MarginContainer.new()
-	leg_margin.add_theme_constant_override("margin_left", 10)
-	leg_margin.add_theme_constant_override("margin_right", 10)
-	leg_margin.add_theme_constant_override("margin_top", 8)
-	leg_margin.add_theme_constant_override("margin_bottom", 8)
+	leg_margin.add_theme_constant_override("margin_left", 12)
+	leg_margin.add_theme_constant_override("margin_right", 12)
+	leg_margin.add_theme_constant_override("margin_top", 10)
+	leg_margin.add_theme_constant_override("margin_bottom", 10)
 	_legend_panel.add_child(leg_margin)
 
 	var leg_col := VBoxContainer.new()
-	leg_col.add_theme_constant_override("separation", 5)
+	leg_col.add_theme_constant_override("separation", 6)
 	leg_margin.add_child(leg_col)
 
 	var leg_title := Label.new()
 	leg_title.text = "MAPA & OCUPACAO"
 	leg_title.add_theme_color_override("font_color", Color("#facc15"))
-	leg_title.add_theme_font_size_override("font_size", 11)
+	leg_title.add_theme_font_size_override("font_size", 12)
 	leg_col.add_child(leg_title)
 
 	var swatches := GridContainer.new()
 	swatches.columns = 2
-	swatches.add_theme_constant_override("h_separation", 10)
+	swatches.add_theme_constant_override("h_separation", 12)
 	swatches.add_theme_constant_override("v_separation", 4)
 	leg_col.add_child(swatches)
 	_add_swatch(swatches, "Floresta Verde", Color("#1b7a3d"))
@@ -299,15 +380,15 @@ func _build_ui() -> void:
 	_add_swatch(swatches, "Oceano", Color("#1d5b8c"))
 
 	_clearing_label = Label.new()
-	_clearing_label.add_theme_color_override("font_color", Color("#facc15"))
-	_clearing_label.add_theme_font_size_override("font_size", 11)
+	_clearing_label.add_theme_color_override("font_color", Color("#fde047"))
+	_clearing_label.add_theme_font_size_override("font_size", 12)
 	leg_col.add_child(_clearing_label)
 
 	# Pending Dock
-	_pending_panel = _make_panel(Color(0.067, 0.11, 0.18, 0.92), Color("#eab308"), 2)
+	_pending_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.94), Color("#eab308"), 2, 6)
 	_pending_panel.visible = false
 	_pending_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	root.add_child(_pending_panel)
+	_ui_root.add_child(_pending_panel)
 
 	var pend_margin := MarginContainer.new()
 	pend_margin.add_theme_constant_override("margin_left", 10)
@@ -323,7 +404,7 @@ func _build_ui() -> void:
 	var pend_title := Label.new()
 	pend_title.text = "AGUARDANDO CIDADE"
 	pend_title.add_theme_color_override("font_color", Color("#facc15"))
-	pend_title.add_theme_font_size_override("font_size", 11)
+	pend_title.add_theme_font_size_override("font_size", 12)
 	pend_col.add_child(pend_title)
 
 	_pending_list = HFlowContainer.new()
@@ -331,43 +412,131 @@ func _build_ui() -> void:
 	_pending_list.add_theme_constant_override("v_separation", 6)
 	pend_col.add_child(_pending_list)
 
+	# Toast Banner
+	_toast_panel = _make_panel(Color(0.08, 0.32, 0.18, 0.96), Color("#4ade80"), 2, 6)
+	_toast_panel.visible = false
+	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_ui_root.add_child(_toast_panel)
+
+	var toast_margin := MarginContainer.new()
+	toast_margin.add_theme_constant_override("margin_left", 14)
+	toast_margin.add_theme_constant_override("margin_right", 14)
+	toast_margin.add_theme_constant_override("margin_top", 8)
+	toast_margin.add_theme_constant_override("margin_bottom", 8)
+	_toast_panel.add_child(toast_margin)
+
+	_toast_label = Label.new()
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.add_theme_color_override("font_color", Color("#f0fdf4"))
+	_toast_label.add_theme_font_size_override("font_size", 13)
+	toast_margin.add_child(_toast_label)
+
+
+func _create_ui_theme() -> Theme:
+	var t := Theme.new()
+	t.default_font = _ui_font
+	t.default_font_size = 14
+
+	var input_normal := StyleBoxFlat.new()
+	input_normal.bg_color = Color("#0b1320")
+	input_normal.border_color = Color("#334155")
+	input_normal.set_border_width_all(2)
+	input_normal.set_corner_radius_all(4)
+	input_normal.content_margin_left = 10
+	input_normal.content_margin_right = 10
+	input_normal.content_margin_top = 4
+	input_normal.content_margin_bottom = 4
+
+	var input_focus := input_normal.duplicate()
+	input_focus.border_color = Color("#facc15")
+
+	t.set_stylebox("normal", "LineEdit", input_normal)
+	t.set_stylebox("focus", "LineEdit", input_focus)
+	t.set_color("font_color", "LineEdit", Color("#f8fafc"))
+	t.set_color("font_placeholder_color", "LineEdit", Color("#64748b"))
+
+	var scroll_grab := StyleBoxFlat.new()
+	scroll_grab.bg_color = Color("#334155")
+	scroll_grab.set_corner_radius_all(3)
+	t.set_stylebox("grabber", "VScrollBar", scroll_grab)
+	return t
+
 
 func _apply_responsive_layout() -> void:
 	var vp := get_viewport_rect().size
 	var is_mobile := vp.x < 768.0
-	var top_h := 112.0 if is_mobile else 76.0
+	_main_row.vertical = is_mobile
+	var top_h := 132.0 if is_mobile else 74.0
+
 	_topbar.custom_minimum_size = Vector2(0, top_h)
 	_topbar.offset_left = 0.0
 	_topbar.offset_top = 0.0
 	_topbar.offset_right = 0.0
 	_topbar.offset_bottom = top_h
 
+	_toast_panel.position = Vector2(maxf(12.0, (vp.x - 420.0) * 0.5), top_h + 10.0)
+	_toast_panel.size = Vector2(minf(420.0, vp.x - 24.0), 40.0)
+
 	if is_mobile:
 		_ranking_panel.position = Vector2(8, top_h + 8)
-		_ranking_panel.size = Vector2(vp.x - 16, minf(320.0, vp.y * 0.48))
+		_ranking_panel.size = Vector2(vp.x - 16, minf(320.0, vp.y * 0.46))
 
-		_inspector_panel.position = Vector2(8, maxf(top_h + 8, vp.y - minf(340.0, vp.y * 0.52) - 8))
-		_inspector_panel.size = Vector2(vp.x - 16, minf(340.0, vp.y * 0.52))
+		_inspector_panel.position = Vector2(8, maxf(top_h + 8, vp.y - minf(360.0, vp.y * 0.52) - 8))
+		_inspector_panel.size = Vector2(vp.x - 16, minf(360.0, vp.y * 0.52))
 
-		_legend_panel.position = Vector2(vp.x - 208, vp.y - 122)
-		_legend_panel.size = Vector2(200, 114)
+		_legend_panel.position = Vector2(vp.x - 224, vp.y - 122)
+		_legend_panel.size = Vector2(216, 114)
 
 		_pending_panel.position = Vector2(8, vp.y - 110)
-		_pending_panel.size = Vector2(maxf(140.0, vp.x - 224), 102)
-		if _ranking_panel.visible and vp.x < 500:
+		_pending_panel.size = Vector2(maxf(140.0, vp.x - 240), 102)
+		if _ranking_panel.visible and vp.x < 520:
 			_set_ranking_visible(false)
 	else:
 		_ranking_panel.position = Vector2(14, top_h + 14)
-		_ranking_panel.size = Vector2(280, maxf(180.0, vp.y - top_h - 140))
+		_ranking_panel.size = Vector2(296, maxf(200.0, vp.y - top_h - 140))
 
-		_inspector_panel.position = Vector2(vp.x - 324, top_h + 14)
-		_inspector_panel.size = Vector2(310, minf(420.0, vp.y - top_h - 150))
+		_inspector_panel.position = Vector2(vp.x - 344, top_h + 14)
+		_inspector_panel.size = Vector2(330, minf(470.0, vp.y - top_h - 150))
 
-		_legend_panel.position = Vector2(vp.x - 248, vp.y - 116)
-		_legend_panel.size = Vector2(234, 102)
+		_legend_panel.position = Vector2(vp.x - 266, vp.y - 122)
+		_legend_panel.size = Vector2(252, 108)
 
 		_pending_panel.position = Vector2(14, vp.y - 110)
-		_pending_panel.size = Vector2(280, 96)
+		_pending_panel.size = Vector2(296, 96)
+
+
+func _update_screen_city_labels() -> void:
+	var labels := map_world.get_visible_city_labels()
+	while _city_label_pool.size() < labels.size():
+		var lbl := Label.new()
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.add_theme_font_size_override("font_size", 12)
+		var bg := StyleBoxFlat.new()
+		bg.bg_color = Color(0.05, 0.08, 0.14, 0.88)
+		bg.border_color = Color("#334155")
+		bg.set_border_width_all(1)
+		bg.set_corner_radius_all(3)
+		bg.content_margin_left = 6
+		bg.content_margin_right = 6
+		bg.content_margin_top = 2
+		bg.content_margin_bottom = 2
+		lbl.add_theme_stylebox_override("normal", bg)
+		_city_labels_overlay.add_child(lbl)
+		_city_label_pool.append(lbl)
+
+	var xform := get_viewport().get_canvas_transform()
+	for i in range(_city_label_pool.size()):
+		var lbl := _city_label_pool[i]
+		if i >= labels.size():
+			lbl.visible = false
+			continue
+		var item := labels[i]
+		lbl.visible = true
+		lbl.text = str(item["text"])
+		lbl.add_theme_color_override("font_color", Color("#fde047") if bool(item["has_members"]) or bool(item["is_selected"]) else Color("#f8fafc"))
+		var screen_pos: Vector2 = xform * (item["world_pos"] as Vector2)
+		var sz := lbl.get_combined_minimum_size()
+		lbl.position = Vector2(roundf(screen_pos.x - sz.x * 0.5), roundf(screen_pos.y - sz.y))
 
 
 func _rebuild_ranking() -> void:
@@ -382,19 +551,71 @@ func _rebuild_ranking() -> void:
 		var city: Dictionary = city_by_id.get(str(cid), {}) if cid != null else {}
 		var city_lbl := "%s - %s" % [str(city["name"]), str(city["state"])] if not city.is_empty() else "Sem cidade"
 
-		var item_btn := Button.new()
-		item_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		item_btn.custom_minimum_size = Vector2(0, 44)
-		item_btn.text = "#%d  %s (%s)  [%d]" % [pos, str(c.get("name", "")), city_lbl, int(c.get("commits", 0))]
-		item_btn.icon = PixelSprites.create_character_texture(c.get("appearance", {}), 2, false)
-		var col := Color("#facc15") if pos == 1 else (Color("#e2e8f0") if pos == 2 else (Color("#fb923c") if pos == 3 else Color("#f8fafc")))
-		item_btn.add_theme_color_override("font_color", col)
-		item_btn.pressed.connect(func():
+		var row_btn := Button.new()
+		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row_btn.custom_minimum_size = Vector2(0, 48)
+		var sb := _make_btn_style(Color("#0b1320"), Color("#1e293b"), 4)
+		var sb_hover := _make_btn_style(Color("#131f33"), Color("#facc15"), 4)
+		row_btn.add_theme_stylebox_override("normal", sb)
+		row_btn.add_theme_stylebox_override("hover", sb_hover)
+		row_btn.add_theme_stylebox_override("pressed", sb_hover)
+		row_btn.add_theme_stylebox_override("focus", sb_hover)
+		row_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+		var hbox := HBoxContainer.new()
+		hbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+		hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_theme_constant_override("separation", 8)
+		row_btn.add_child(hbox)
+
+		var pos_lbl := Label.new()
+		pos_lbl.text = "#%d" % pos
+		pos_lbl.custom_minimum_size = Vector2(30, 0)
+		pos_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pos_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		pos_lbl.add_theme_color_override("font_color", Color("#facc15") if pos == 1 else (Color("#e2e8f0") if pos == 2 else (Color("#fb923c") if pos == 3 else Color("#94a3b8"))))
+		pos_lbl.add_theme_font_size_override("font_size", 13)
+		hbox.add_child(pos_lbl)
+
+		var av := TextureRect.new()
+		av.texture = PixelSprites.create_character_texture(c.get("appearance", {}), 2, false)
+		av.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		av.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		av.custom_minimum_size = Vector2(26, 32)
+		hbox.add_child(av)
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		info.alignment = BoxContainer.ALIGNMENT_CENTER
+		info.add_theme_constant_override("separation", 0)
+		hbox.add_child(info)
+
+		var n_lbl := Label.new()
+		n_lbl.text = str(c.get("name", ""))
+		n_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		n_lbl.add_theme_color_override("font_color", Color("#f8fafc"))
+		n_lbl.add_theme_font_size_override("font_size", 14)
+		info.add_child(n_lbl)
+
+		var c_lbl := Label.new()
+		c_lbl.text = city_lbl
+		c_lbl.add_theme_color_override("font_color", Color("#94a3b8"))
+		c_lbl.add_theme_font_size_override("font_size", 12)
+		info.add_child(c_lbl)
+
+		var cnt_lbl := Label.new()
+		cnt_lbl.text = " %d " % int(c.get("commits", 0))
+		cnt_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		cnt_lbl.add_theme_color_override("font_color", Color("#4ade80"))
+		cnt_lbl.add_theme_font_size_override("font_size", 13)
+		hbox.add_child(cnt_lbl)
+
+		row_btn.pressed.connect(func():
 			_select_contributor(c, city)
 			if get_viewport_rect().size.x < 768.0:
 				_set_ranking_visible(false)
 		)
-		_ranking_list.add_child(item_btn)
+		_ranking_list.add_child(row_btn)
 
 
 func _rebuild_pending_dock() -> void:
@@ -439,8 +660,10 @@ func _on_world_tapped(world_pos: Vector2) -> void:
 
 
 func _select_contributor(c: Dictionary, city: Dictionary) -> void:
+	_active_selection_kind = "contributor"
+	_active_selection_id = str(c.get("id", ""))
 	map_world.selected_kind = "contributor"
-	map_world.selected_id = str(c.get("id", ""))
+	map_world.selected_id = _active_selection_id
 	if not city.is_empty():
 		var pos := map_world.get_city_world_position(str(city["id"]))
 		if pos.x >= 0.0:
@@ -449,15 +672,43 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 
 
 func _select_city(city: Dictionary, members: Array) -> void:
+	_active_selection_kind = "city"
+	_active_selection_id = str(city.get("id", ""))
 	map_world.selected_kind = "city"
-	map_world.selected_id = str(city.get("id", ""))
-	var pos := map_world.get_city_world_position(str(city["id"]))
+	map_world.selected_id = _active_selection_id
+	var pos := map_world.get_city_world_position(_active_selection_id)
 	if pos.x >= 0.0:
 		camera.fly_to_world_point(pos, maxf(camera.zoom.x, 2.35))
 	_show_city_inspector(city, members)
 
 
+func _refresh_open_inspector() -> void:
+	if not _inspector_panel.visible:
+		return
+	if _active_selection_kind == "city" and city_by_id.has(_active_selection_id):
+		var city: Dictionary = city_by_id[_active_selection_id]
+		var members := _get_city_members(_active_selection_id)
+		_show_city_inspector(city, members)
+	elif _active_selection_kind == "contributor":
+		for c in contributors:
+			if str(c.get("id", "")) == _active_selection_id:
+				var cid = c.get("cityId", null)
+				var city: Dictionary = city_by_id.get(str(cid), {}) if cid != null else {}
+				_show_contributor_inspector(c, city)
+				return
+
+
+func _get_city_members(city_id: String) -> Array:
+	var members := []
+	for m in contributors:
+		if str(m.get("cityId", "")) == city_id:
+			members.append(m)
+	return members
+
+
 func _clear_selection() -> void:
+	_active_selection_kind = ""
+	_active_selection_id = ""
 	map_world.selected_kind = ""
 	map_world.selected_id = ""
 	_inspector_panel.visible = false
@@ -468,28 +719,33 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 	_inspector_panel.visible = true
 
 	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 10)
+	head.add_theme_constant_override("separation", 12)
 	_inspector_body.add_child(head)
 
+	var av_frame := _make_panel(Color("#0b1320"), Color("#334155"), 2, 4)
+	av_frame.custom_minimum_size = Vector2(54, 62)
+	head.add_child(av_frame)
 	var avatar := TextureRect.new()
 	avatar.texture = PixelSprites.create_character_texture(c.get("appearance", {}), 3, false)
-	avatar.stretch_mode = TextureRect.STRETCH_KEEP
-	head.add_child(avatar)
+	avatar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	avatar.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	av_frame.add_child(avatar)
 
 	var info := VBoxContainer.new()
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 2)
 	head.add_child(info)
 
 	var role_lbl := Label.new()
-	role_lbl.text = str(c.get("role", "Contribuidor"))
-	role_lbl.add_theme_color_override("font_color", Color("#22c55e"))
+	role_lbl.text = str(c.get("role", "Contribuidor")).to_upper()
+	role_lbl.add_theme_color_override("font_color", Color("#4ade80"))
 	role_lbl.add_theme_font_size_override("font_size", 11)
 	info.add_child(role_lbl)
 
 	var name_lbl := Label.new()
 	name_lbl.text = str(c.get("name", ""))
 	name_lbl.add_theme_color_override("font_color", Color("#facc15"))
-	name_lbl.add_theme_font_size_override("font_size", 15)
+	name_lbl.add_theme_font_size_override("font_size", 17)
 	info.add_child(name_lbl)
 
 	var gh := str(c.get("github", ""))
@@ -497,9 +753,10 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 		var gh_btn := LinkButton.new()
 		gh_btn.text = "@" + gh
 		gh_btn.uri = "https://github.com/" + gh.uri_encode()
+		gh_btn.add_theme_color_override("font_color", Color("#38bdf8"))
 		info.add_child(gh_btn)
 
-	var loc_txt := "%s - %s (%s)" % [str(city["name"]), str(city["state"]), str(city["region"])] if not city.is_empty() else "Cidade ainda nao definida"
+	var loc_txt := "%s - %s (%s)" % [str(city["name"]), str(city["state"]), str(city["region"])] if not city.is_empty() else "Clique em uma cidade no mapa"
 	_add_meta_row("CIDADE", loc_txt)
 	_add_meta_row("COMMITS", str(int(c.get("commits", 0))))
 	var last_msg := str(c.get("lastCommitMessage", ""))
@@ -509,17 +766,12 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 	var bio := Label.new()
 	bio.text = str(c.get("bio", ""))
 	bio.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	bio.add_theme_color_override("font_color", Color("#cbd5e1"))
 	_inspector_body.add_child(bio)
 
 	if not city.is_empty():
 		var city_btn := _make_button("VER CIDADE: " + str(city["name"]).to_upper())
-		city_btn.pressed.connect(func():
-			var members := []
-			for m in contributors:
-				if str(m.get("cityId", "")) == str(city["id"]):
-					members.append(m)
-			_select_city(city, members)
-		)
+		city_btn.pressed.connect(func(): _select_city(city, _get_city_members(str(city["id"]))))
 		_inspector_body.add_child(city_btn)
 
 
@@ -527,37 +779,61 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 	_clear_inspector_body()
 	_inspector_panel.visible = true
 
+	var city_id := str(city.get("id", ""))
 	var tag := Label.new()
-	tag.text = "%s - %s" % [str(city.get("region", "")), str(city.get("state", ""))]
-	tag.add_theme_color_override("font_color", Color("#22c55e"))
+	tag.text = "%s  •  %s" % [str(city.get("region", "")).to_upper(), str(city.get("state", ""))]
+	tag.add_theme_color_override("font_color", Color("#4ade80"))
 	tag.add_theme_font_size_override("font_size", 11)
 	_inspector_body.add_child(tag)
 
 	var title := Label.new()
 	title.text = str(city.get("name", ""))
 	title.add_theme_color_override("font_color", Color("#facc15"))
-	title.add_theme_font_size_override("font_size", 16)
+	title.add_theme_font_size_override("font_size", 19)
 	_inspector_body.add_child(title)
 
 	var coords := Label.new()
-	coords.text = "Lat %.2f | Lon %.2f" % [float(city.get("lat", 0.0)), float(city.get("lon", 0.0))]
+	coords.text = "Lat %.2f  •  Lon %.2f" % [float(city.get("lat", 0.0)), float(city.get("lon", 0.0))]
 	coords.add_theme_color_override("font_color", Color("#94a3b8"))
+	coords.add_theme_font_size_override("font_size", 12)
 	_inspector_body.add_child(coords)
+
+	# Allow logged-in GitHub users to claim / move to this city live
+	if not _current_github_login.is_empty():
+		var my_city_id := str(_current_login_contributor.get("cityId", ""))
+		if my_city_id == city_id:
+			var already_btn := _make_button("VOCE MORA AQUI ✓", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
+			already_btn.disabled = true
+			_inspector_body.add_child(already_btn)
+		else:
+			var claim_btn := _make_button("MORAR AQUI (ATUALIZAR AO VIVO)", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+			claim_btn.pressed.connect(func():
+				claim_btn.disabled = true
+				claim_btn.text = "SALVANDO..."
+				supabase.update_my_city(city_id)
+			)
+			_inspector_body.add_child(claim_btn)
+	else:
+		var login_hint := _make_button("ENTRAR GITHUB PARA MORAR AQUI", Color("#1e293b"), Color("#38bdf8"), Color("#1d4ed8"))
+		login_hint.pressed.connect(_on_github_login_pressed)
+		_inspector_body.add_child(login_hint)
 
 	var sub := Label.new()
 	sub.text = "MORADORES (%d)" % members.size()
 	sub.add_theme_color_override("font_color", Color("#cbd5e1"))
+	sub.add_theme_font_size_override("font_size", 12)
 	_inspector_body.add_child(sub)
 
 	if members.is_empty():
 		var empty := Label.new()
-		empty.text = "Nenhum dev aqui ainda. Abra um PR com %s no titulo!" % str(city.get("name", ""))
+		empty.text = "Nenhum jogador aqui ainda. Entre com GitHub e clique em 'Morar Aqui'!"
 		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		empty.add_theme_color_override("font_color", Color("#94a3b8"))
 		_inspector_body.add_child(empty)
 	else:
 		for m in members:
-			var mbtn := _make_button("%s (%d commits)" % [str(m.get("name", "")), int(m.get("commits", 0))])
+			var mbtn := _make_button("%s  (%d commits)" % [str(m.get("name", "")), int(m.get("commits", 0))])
+			mbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			mbtn.icon = PixelSprites.create_character_texture(m.get("appearance", {}), 2, false)
 			mbtn.pressed.connect(func(): _select_contributor(m, city))
 			_inspector_body.add_child(mbtn)
@@ -575,11 +851,7 @@ func _on_search_submitted(query: String) -> void:
 			return
 	for city in cities:
 		if str(city.get("name", "")).to_lower().contains(q) or str(city.get("state", "")).to_lower().contains(q):
-			var members := []
-			for m in contributors:
-				if str(m.get("cityId", "")) == str(city["id"]):
-					members.append(m)
-			_select_city(city, members)
+			_select_city(city, _get_city_members(str(city["id"])))
 			return
 
 
@@ -599,14 +871,34 @@ func _on_supabase_session_changed(github_login: String) -> void:
 		_btn_github_login.visible = true
 		_btn_my_player.visible = false
 		_btn_github_logout.visible = false
+		_refresh_world_and_ui()
 		return
 
-	_current_login_contributor = SupabaseClient.match_contributor_for_login(github_login, contributors)
 	_btn_github_login.visible = false
 	_btn_my_player.visible = true
 	_btn_github_logout.visible = true
-	_btn_my_player.text = "@%s ✓" % github_login if not _current_login_contributor.is_empty() else "@" + github_login
+	_refresh_world_and_ui()
+	_show_toast("Logado como @%s! Clique em qualquer cidade para escolher onde morar." % github_login)
 	_focus_logged_player()
+
+
+func _on_profiles_loaded(_profiles: Array) -> void:
+	_refresh_world_and_ui()
+
+
+func _on_realtime_status_changed(connected: bool) -> void:
+	if connected:
+		_realtime_badge.text = "● AO VIVO"
+		_realtime_badge.add_theme_color_override("font_color", Color("#4ade80"))
+	else:
+		_realtime_badge.text = "● RECONECTANDO"
+		_realtime_badge.add_theme_color_override("font_color", Color("#fbbf24"))
+
+
+func _on_city_saved(city_id: String) -> void:
+	var city: Dictionary = city_by_id.get(city_id, {})
+	var cname := str(city.get("name", city_id))
+	_show_toast("Cidade definida para %s! Todos estao vendo ao vivo." % cname)
 
 
 func _on_supabase_auth_error(msg: String) -> void:
@@ -617,6 +909,7 @@ func _on_supabase_auth_error(msg: String) -> void:
 	var title := Label.new()
 	title.text = "FALHA NO LOGIN GITHUB"
 	title.add_theme_color_override("font_color", Color("#f87171"))
+	title.add_theme_font_size_override("font_size", 15)
 	_inspector_body.add_child(title)
 	var err_lbl := Label.new()
 	err_lbl.text = msg
@@ -636,11 +929,18 @@ func _focus_logged_player() -> void:
 		var lbl := Label.new()
 		lbl.text = "@" + _current_github_login
 		lbl.add_theme_color_override("font_color", Color("#facc15"))
+		lbl.add_theme_font_size_override("font_size", 17)
 		_inspector_body.add_child(lbl)
 		var msg := Label.new()
-		msg.text = "Conta conectada! Abra um PR com o nome da sua cidade no titulo para ganhar seu personagem na main."
+		msg.text = "Conta conectada! Clique em qualquer cidade no mapa e aperte 'Morar Aqui' para aparecer ao vivo para todos."
 		msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_inspector_body.add_child(msg)
+
+
+func _show_toast(message: String) -> void:
+	_toast_label.text = message
+	_toast_panel.visible = true
+	_toast_timer = 4.5
 
 
 func _set_ranking_visible(visible_state: bool) -> void:
@@ -654,33 +954,42 @@ func _clear_inspector_body() -> void:
 
 func _add_meta_row(label_text: String, val_text: String) -> void:
 	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 1)
 	var k := Label.new()
 	k.text = label_text
 	k.add_theme_color_override("font_color", Color("#94a3b8"))
-	k.add_theme_font_size_override("font_size", 10)
+	k.add_theme_font_size_override("font_size", 11)
 	var v := Label.new()
 	v.text = val_text
 	v.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_theme_color_override("font_color", Color("#f8fafc"))
 	row.add_child(k)
 	row.add_child(v)
 	_inspector_body.add_child(row)
 
 
 func _add_stat_pill(parent: HBoxContainer, title: String) -> Label:
-	var panel := _make_panel(Color("#0b1320"), Color("#334155"), 2)
+	var panel := _make_panel(Color("#0b1320"), Color("#263549"), 2, 4)
 	parent.add_child(panel)
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_left", 10)
+	m.add_theme_constant_override("margin_right", 10)
+	m.add_theme_constant_override("margin_top", 3)
+	m.add_theme_constant_override("margin_bottom", 3)
+	panel.add_child(m)
 	var vb := VBoxContainer.new()
-	panel.add_child(vb)
+	vb.add_theme_constant_override("separation", 0)
+	m.add_child(vb)
 	var k := Label.new()
 	k.text = title
 	k.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	k.add_theme_color_override("font_color", Color("#94a3b8"))
-	k.add_theme_font_size_override("font_size", 9)
+	k.add_theme_font_size_override("font_size", 10)
 	var v := Label.new()
 	v.text = "0"
 	v.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	v.add_theme_color_override("font_color", Color("#22c55e"))
-	v.add_theme_font_size_override("font_size", 13)
+	v.add_theme_color_override("font_color", Color("#4ade80"))
+	v.add_theme_font_size_override("font_size", 14)
 	vb.add_child(k)
 	vb.add_child(v)
 	return v
@@ -688,38 +997,52 @@ func _add_stat_pill(parent: HBoxContainer, title: String) -> Label:
 
 func _add_swatch(parent: GridContainer, label_txt: String, col: Color) -> void:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 5)
+	row.add_theme_constant_override("separation", 6)
 	var sq := ColorRect.new()
 	sq.color = col
-	sq.custom_minimum_size = Vector2(11, 11)
+	sq.custom_minimum_size = Vector2(12, 12)
 	var lbl := Label.new()
 	lbl.text = label_txt
-	lbl.add_theme_font_size_override("font_size", 11)
+	lbl.add_theme_font_size_override("font_size", 12)
 	row.add_child(sq)
 	row.add_child(lbl)
 	parent.add_child(row)
 
 
-func _make_panel(bg: Color, border: Color, border_w: int) -> PanelContainer:
+func _make_panel(bg: Color, border: Color, border_w: int, radius := 4) -> PanelContainer:
 	var p := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(border_w)
+	sb.set_corner_radius_all(radius)
 	p.add_theme_stylebox_override("panel", sb)
 	return p
 
 
-func _make_button(text: String, bg := Color("#1e293b"), border := Color("#64748b")) -> Button:
-	var b := Button.new()
-	b.text = text
+func _make_btn_style(bg: Color, border: Color, radius := 4) -> StyleBoxFlat:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(2)
-	sb.content_margin_left = 8
-	sb.content_margin_right = 8
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
-	b.add_theme_stylebox_override("normal", sb)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = 10
+	sb.content_margin_right = 10
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	return sb
+
+
+func _make_button(text: String, bg := Color("#1e293b"), border := Color("#475569"), hover_bg := Color("#283548")) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.add_theme_stylebox_override("normal", _make_btn_style(bg, border, 4))
+	b.add_theme_stylebox_override("hover", _make_btn_style(hover_bg, Color("#facc15"), 4))
+	b.add_theme_stylebox_override("pressed", _make_btn_style(bg.darkened(0.2), Color("#facc15"), 4))
+	b.add_theme_stylebox_override("focus", _make_btn_style(hover_bg, Color("#facc15"), 4))
+	b.add_theme_stylebox_override("disabled", _make_btn_style(Color("#0f172a"), Color("#334155"), 4))
+	b.add_theme_color_override("font_color", Color("#f8fafc"))
+	b.add_theme_color_override("font_hover_color", Color("#fef08a"))
+	b.add_theme_color_override("font_disabled_color", Color("#4ade80"))
 	return b

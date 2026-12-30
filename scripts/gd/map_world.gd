@@ -20,6 +20,7 @@ var _camera_zoom := 1.0
 
 
 func _ready() -> void:
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	for i in range(12):
 		clouds.append({
 			"x": float((i * 137) % WORLD_W),
@@ -91,6 +92,26 @@ func get_city_world_position(city_id: String) -> Vector2:
 	return Vector2(-1, -1)
 
 
+func get_visible_city_labels() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var q := search_query.strip_edges().to_lower()
+	for node in city_nodes:
+		var city: Dictionary = node["city"]
+		var members: Array = node["contributors"]
+		var is_sel := selected_kind == "city" and selected_id == str(city["id"])
+		var has_members := members.size() > 0
+		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
+		if is_sel or has_members or matches or _camera_zoom >= 1.45:
+			var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
+			result.append({
+				"text": label,
+				"world_pos": node["pos"] + Vector2(0.0, -14.0),
+				"has_members": has_members,
+				"is_selected": is_sel or matches,
+			})
+	return result
+
+
 func pick_at_world_pos(world_pos: Vector2) -> Dictionary:
 	var char_radius := maxf(11.0, 14.0 / sqrt(maxf(_camera_zoom, 0.2)))
 	for i in range(contributor_nodes.size() - 1, -1, -1):
@@ -112,7 +133,6 @@ func _draw() -> void:
 	if terrain_texture != null:
 		draw_texture(terrain_texture, Vector2.ZERO)
 
-	# Ocean sparkles
 	if tiles.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS:
 		var sparkle_step := int(floor(_time_sec * 2.0))
 		var sparkle_col := Color(0.729, 0.902, 0.992, 0.32)
@@ -125,7 +145,6 @@ func _draw() -> void:
 
 	var q := search_query.strip_edges().to_lower()
 
-	# Cities
 	for node in city_nodes:
 		var city: Dictionary = node["city"]
 		var pos: Vector2 = node["pos"]
@@ -134,7 +153,6 @@ func _draw() -> void:
 		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
 		_draw_city_marker(pos, bool(city.get("isCapital", false)), has_members, is_sel or matches)
 
-	# Contributor pixel characters
 	var anim_frame := int(floor(_time_sec * 2.2))
 	for node in contributor_nodes:
 		var contrib: Dictionary = node["contributor"]
@@ -151,24 +169,6 @@ func _draw() -> void:
 		var tex_size := tex.get_size()
 		draw_texture(tex, Vector2(roundf(pos.x - tex_size.x * 0.5), roundf(pos.y - tex_size.y + bounce)))
 
-	# City labels
-	var font := ThemeDB.fallback_font
-	for node in city_nodes:
-		var city: Dictionary = node["city"]
-		var pos: Vector2 = node["pos"]
-		var members: Array = node["contributors"]
-		var is_sel := selected_kind == "city" and selected_id == str(city["id"])
-		var has_members := members.size() > 0
-		if not (is_sel or has_members or _camera_zoom >= 1.45):
-			continue
-		var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
-		var font_size := 8
-		var sz := font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, font_size)
-		var ly := pos.y - 14.0
-		draw_rect(Rect2(pos.x - sz.x * 0.5 - 3, ly - sz.y, sz.x + 6, sz.y + 3), Color(0.06, 0.09, 0.16, 0.86))
-		draw_string(font, Vector2(pos.x - sz.x * 0.5, ly - 1), label, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("#fde047") if has_members else Color("#f8fafc"))
-
-	# Drifting pixel clouds
 	for c in clouds:
 		var cx := fmod(float(c["x"]) + _time_sec * float(c["speed"]), float(WORLD_W) + 60.0) - 30.0
 		var cy := float(c["y"])

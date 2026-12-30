@@ -53,6 +53,16 @@ func _run_tests() -> void:
 	var matched := SupabaseClient.match_contributor_for_login("CarlosPess0a", contributors)
 	assert(str(matched.get("id", "")) == "carlospess0a", "Expected GitHub login match to carlospess0a")
 
+	# Realtime profile merge test (live city change + new GitHub visitor)
+	var merged := SupabaseClient.merge_contributors_with_profiles(contributors, [
+		{"github_username": "carlospess0a", "city_id": "salvador"},
+		{"github_username": "novadev", "city_id": "manaus"},
+	])
+	var carlos_merged := SupabaseClient.match_contributor_for_login("carlospess0a", merged)
+	var nova_merged := SupabaseClient.match_contributor_for_login("novadev", merged)
+	assert(str(carlos_merged.get("cityId", "")) == "salvador", "Expected remote profile city override")
+	assert(str(nova_merged.get("cityId", "")) == "manaus", "Expected new GitHub member placed in Manaus")
+
 	# Instantiate Main scene and verify scripts + ready ran cleanly
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "main.tscn must load cleanly")
