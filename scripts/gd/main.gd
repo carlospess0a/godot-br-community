@@ -109,6 +109,7 @@ func _ready() -> void:
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	_apply_responsive_layout()
 	_ranking_panel.visible = not _is_mobile_layout()
+	camera.world_size = Vector2(float(MapWorld.WORLD_W), float(MapWorld.WORLD_H))
 	camera.fit_to_viewport(get_viewport_rect().size)
 
 
@@ -947,9 +948,9 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 	_show_contributor_inspector(c, city)
 	var live_pos := map_world.get_contributor_world_position(_active_selection_id)
 	if live_pos.x >= 0.0:
-		_fly_camera_to_world_pos(live_pos, maxf(camera.zoom.x, 2.45))
+		_fly_camera_to_world_pos(live_pos, maxf(camera.zoom.x, 2.25))
 	elif not city.is_empty():
-		_fly_camera_to_city(str(city["id"]), maxf(camera.zoom.x, 2.45))
+		_fly_camera_to_city(str(city["id"]), maxf(camera.zoom.x, 2.25))
 
 
 func _select_city(city: Dictionary, members: Array) -> void:
@@ -960,7 +961,7 @@ func _select_city(city: Dictionary, members: Array) -> void:
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
 	_show_city_inspector(city, members)
-	_fly_camera_to_city(_active_selection_id, maxf(camera.zoom.x, 2.35))
+	_fly_camera_to_city(_active_selection_id, maxf(camera.zoom.x, 2.0))
 
 
 func _fly_camera_to_city(city_id: String, target_zoom: float) -> void:

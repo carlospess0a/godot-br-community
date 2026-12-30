@@ -39,12 +39,12 @@ func _ready() -> void:
 			var c := BrazilMap.COL_DEEP_A if (ox + oy) % 2 == 0 else BrazilMap.COL_DEEP_B
 			ocean_img.fill_rect(Rect2i(ox * BrazilMap.TILE_SIZE, oy * BrazilMap.TILE_SIZE, BrazilMap.TILE_SIZE, BrazilMap.TILE_SIZE), c)
 	_ocean_tile_texture = ImageTexture.create_from_image(ocean_img)
-	for i in range(12):
+	for i in range(22):
 		clouds.append({
-			"x": float((i * 137) % WORLD_W),
-			"y": float(40 + ((i * 97) % (WORLD_H - 80))),
-			"w": float(24 + (i % 4) * 10),
-			"speed": 3.0 + float(i % 3) * 1.8,
+			"x": float((i * 193) % WORLD_W),
+			"y": float(60 + ((i * 131) % (WORLD_H - 120))),
+			"w": float(32 + (i % 4) * 14),
+			"speed": 3.5 + float(i % 3) * 1.8,
 		})
 
 
@@ -127,7 +127,7 @@ func setup_world(cities: Array, contributors: Array) -> Dictionary:
 		var count := entries.size()
 		for idx in range(count):
 			var angle := -PI * 0.5 if count == 1 else (float(idx) / float(count)) * TAU - PI * 0.5
-			var radius := 10.0 if count == 1 else 14.0 + float(idx / 6) * 8.0
+			var radius := 11.0 if count == 1 else 16.0 + float(idx / 6) * 10.0
 			var cpos := world_pos + Vector2(cos(angle) * radius, sin(angle) * radius + 4.0)
 			var contrib: Dictionary = entries[idx]["contributor"]
 			contributor_nodes.append({
@@ -192,12 +192,12 @@ func get_visible_city_labels() -> Array[Dictionary]:
 		var is_sel := selected_kind == "city" and selected_id == str(city["id"])
 		var has_members := members.size() > 0
 		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
-		if is_sel or has_members or matches or _camera_zoom >= 1.45:
+		if is_sel or has_members or matches or _camera_zoom >= 0.72:
 			var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
 			var w: Dictionary = weather_by_city.get(str(city["id"]), {})
 			if not w.is_empty():
 				var temp_i := roundi(float(w.get("temp_c", 0.0)))
-				if is_sel or _camera_zoom >= 1.85:
+				if is_sel or _camera_zoom >= 1.15:
 					label = "%s • %d°C %s" % [label, temp_i, str(w.get("short", ""))]
 				else:
 					label = "%s • %d°C" % [label, temp_i]
@@ -257,9 +257,9 @@ func _draw() -> void:
 	if tiles.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS:
 		var sparkle_step := int(floor(_time_sec * 2.0))
 		var sparkle_col := Color(0.729, 0.902, 0.992, 0.32)
-		for i in range(48):
-			var gx := ((i * 37 + sparkle_step * 3) % (BrazilMap.MAP_COLS - 4)) + 2
-			var gy := ((i * 53) % (BrazilMap.MAP_ROWS - 4)) + 2
+		for i in range(84):
+			var gx := ((i * 59 + sparkle_step * 3) % (BrazilMap.MAP_COLS - 4)) + 2
+			var gy := ((i * 83) % (BrazilMap.MAP_ROWS - 4)) + 2
 			var t := tiles[gy * BrazilMap.MAP_COLS + gx]
 			if t == BrazilMap.TileKind.DEEP_OCEAN or t == BrazilMap.TileKind.SHALLOW_OCEAN:
 				draw_rect(Rect2(gx * BrazilMap.TILE_SIZE, gy * BrazilMap.TILE_SIZE, 3, 1), sparkle_col)

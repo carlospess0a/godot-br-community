@@ -3,9 +3,9 @@ extends Camera2D
 
 signal world_tapped(world_pos: Vector2)
 
-@export var world_size := Vector2(1280.0, 1280.0)
-@export var min_zoom := 0.45
-@export var max_zoom := 5.0
+@export var world_size := Vector2(2560.0, 2560.0)
+@export var min_zoom := 0.12
+@export var max_zoom := 8.0
 
 var _is_flying := false
 var _flight_start_pos := Vector2.ZERO
@@ -58,7 +58,7 @@ func _process(delta: float) -> void:
 
 	if move_dir != Vector2.ZERO:
 		_is_flying = false
-		position += move_dir.normalized() * (320.0 / zoom.x) * delta
+		position += move_dir.normalized() * (420.0 / zoom.x) * delta
 		_clamp_position()
 
 
@@ -188,6 +188,6 @@ func is_flying() -> bool:
 
 
 func _clamp_position() -> void:
-	var margin := 140.0
+	var margin := 180.0
 	position.x = clampf(position.x, -margin, world_size.x + margin)
 	position.y = clampf(position.y, -margin, world_size.y + margin)

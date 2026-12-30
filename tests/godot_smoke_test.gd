@@ -157,6 +157,8 @@ func _run_tests() -> void:
 	await process_frame
 	assert(inst.cities.size() >= 27, "Main._ready must load cities")
 	assert(inst.map_world.tiles.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS, "MapWorld must bake tiles")
+	assert(BrazilMap.MAP_COLS == 320 and MapWorld.WORLD_W == 2560, "Map dimensions must be 320x320 (2560px)")
+	assert(inst.camera.max_zoom >= 8.0 and inst.camera.min_zoom <= 0.15, "Camera zoom range must support full fit and deep zoom")
 
 	# Verify weather classification & Open-Meteo batch parsing
 	var rain_info := WeatherService.classify_wmo(51, 1)

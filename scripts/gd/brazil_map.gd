@@ -9,11 +9,11 @@ enum TileKind {
 	CLEARED = 4,
 }
 
-const MAP_COLS := 160
-const MAP_ROWS := 160
+const MAP_COLS := 320
+const MAP_ROWS := 320
 const TILE_SIZE := 8
 
-const SECONDS_PER_TILE := 10.0
+const SECONDS_PER_TILE := 5.0
 const MIN_TRAVEL_SECONDS := 30.0
 const TRAIL_REGROW_SECONDS := 180.0
 
@@ -172,7 +172,7 @@ static func generate_grid(cols := MAP_COLS, rows := MAP_ROWS) -> PackedInt32Arra
 			if land_mask[idx] == 1:
 				tiles[idx] = TileKind.FOREST
 			else:
-				tiles[idx] = TileKind.SHALLOW_OCEAN if _has_neighbor_land(land_mask, x, y, cols, rows, 3) else TileKind.DEEP_OCEAN
+				tiles[idx] = TileKind.SHALLOW_OCEAN if _has_neighbor_land(land_mask, x, y, cols, rows, 4) else TileKind.DEEP_OCEAN
 
 	return tiles
 
@@ -215,35 +215,44 @@ static func apply_player_clearings(
 		var gpos := BrazilGeo.lon_lat_to_grid(float(city["lon"]), float(city["lat"]), cols, rows)
 		var count := int(st["count"])
 		var commits := int(st["commits"])
-		var radius := 4.4 + minf(5.5, float(count - 1) * 1.1 + (log(1.0 + float(commits)) / log(2.0)) * 0.65)
+		var radius := 6.0 + minf(7.0, float(count - 1) * 1.4 + (log(1.0 + float(commits)) / log(2.0)) * 0.85)
 		clearings.append({"gx": gpos.x, "gy": gpos.y, "radius": radius})
 
 	var total_land := 0
 	var cleared_tiles := 0
 
-	# 1. Reset land tiles and apply permanent city clearings
-	for y in range(rows):
-		for x in range(cols):
-			var idx := y * cols + x
-			var cur := tiles[idx]
-			if cur == TileKind.DEEP_OCEAN or cur == TileKind.SHALLOW_OCEAN:
-				continue
-			total_land += 1
-			var next_tile := TileKind.FOREST
+	# 1. Reset land tiles to FOREST before stamping clearings
+	for i in range(tiles.size()):
+		var cur := tiles[i]
+		if cur == TileKind.DEEP_OCEAN or cur == TileKind.SHALLOW_OCEAN:
+			continue
+		total_land += 1
+		if cur != TileKind.FOREST:
+			tiles[i] = TileKind.FOREST
 
-			for c in clearings:
-				var wobble := (_hash_2d(float(x) * 0.7, float(y) * 0.7) - 0.5) * 1.1
-				var dist := Vector2(float(x) + 0.5 - float(c["gx"]), float(y) + 0.5 - float(c["gy"])).length() + wobble
-				var r := float(c["radius"])
-				if dist < r - 1.15:
-					next_tile = TileKind.CLEARED
-					break
-				elif dist < r + 0.25:
-					next_tile = TileKind.CLEARED_EDGE
+	# 2. Apply permanent city clearings using tight bounding boxes
+	for c in clearings:
+		var gx := float(c["gx"])
+		var gy := float(c["gy"])
+		var r := float(c["radius"])
+		var min_x := maxi(0, floori(gx - r - 2.0))
+		var max_x := mini(cols - 1, ceili(gx + r + 2.0))
+		var min_y := maxi(0, floori(gy - r - 2.0))
+		var max_y := mini(rows - 1, ceili(gy + r + 2.0))
+		for y in range(min_y, max_y + 1):
+			for x in range(min_x, max_x + 1):
+				var idx := y * cols + x
+				var cur := tiles[idx]
+				if cur == TileKind.DEEP_OCEAN or cur == TileKind.SHALLOW_OCEAN:
+					continue
+				var wobble := (_hash_2d(float(x) * 0.7, float(y) * 0.7) - 0.5) * 1.25
+				var dist := Vector2(float(x) + 0.5 - gx, float(y) + 0.5 - gy).length() + wobble
+				if dist < r - 1.35:
+					tiles[idx] = TileKind.CLEARED
+				elif dist < r + 0.35 and cur == TileKind.FOREST:
+					tiles[idx] = TileKind.CLEARED_EDGE
 
-			tiles[idx] = next_tile
-
-	# 2. Carve temporary regrowing travel trails
+	# 3. Carve temporary regrowing travel trails
 	for tr in active_trails:
 		var a := (tr["from_pos"] as Vector2) / float(TILE_SIZE)
 		var b := (tr["to_pos"] as Vector2) / float(TILE_SIZE)
@@ -272,9 +281,9 @@ static func apply_player_clearings(
 					continue
 
 				var closest := a + ab * proj_t
-				var wobble := (_hash_2d(float(x) * 1.3, float(y) * 1.3) - 0.5) * 0.45
+				var wobble := (_hash_2d(float(x) * 1.3, float(y) * 1.3) - 0.5) * 0.55
 				var dist_tiles := p.distance_to(closest) + wobble
-				if dist_tiles > 1.35:
+				if dist_tiles > 1.7:
 					continue
 
 				var cleared_at := start_u + proj_t * duration
@@ -282,7 +291,7 @@ static func apply_player_clearings(
 				if age < 0.0 or age >= TRAIL_REGROW_SECONDS:
 					continue
 
-				if age < TRAIL_REGROW_SECONDS * 0.72 and dist_tiles <= 1.05:
+				if age < TRAIL_REGROW_SECONDS * 0.72 and dist_tiles <= 1.25:
 					tiles[idx] = TileKind.CLEARED
 				elif tiles[idx] == TileKind.FOREST:
 					tiles[idx] = TileKind.CLEARED_EDGE
