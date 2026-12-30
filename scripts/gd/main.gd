@@ -372,8 +372,8 @@ func _build_ui() -> void:
 	_main_row.add_child(_controls_flow)
 
 	_search_input = LineEdit.new()
-	_search_input.placeholder_text = "Buscar dev ou cidade..."
-	_search_input.custom_minimum_size = Vector2(180, 32)
+	_search_input.placeholder_text = "Buscar dev/cidade..."
+	_search_input.custom_minimum_size = Vector2(138, 32)
 	_search_input.text_changed.connect(func(txt: String):
 		map_world.search_query = txt
 		_labels_dirty = true
@@ -385,7 +385,7 @@ func _build_ui() -> void:
 	_btn_ranking.pressed.connect(func(): _set_ranking_visible(not _ranking_panel.visible))
 	_controls_flow.add_child(_btn_ranking)
 
-	_btn_fit = _make_button("CENTRALIZAR")
+	_btn_fit = _make_button("BRASIL")
 	_btn_fit.pressed.connect(func(): camera.fly_to_viewport_fit(get_viewport_rect().size))
 	_controls_flow.add_child(_btn_fit)
 
@@ -403,7 +403,7 @@ func _build_ui() -> void:
 	_btn_add_city.pressed.connect(_open_add_city_panel)
 	_controls_flow.add_child(_btn_add_city)
 
-	_btn_open_git = _make_button("ABRIR GIT", Color("#1e293b"), Color("#eab308"), Color("#334155"))
+	_btn_open_git = _make_button("GIT", Color("#1e293b"), Color("#eab308"), Color("#334155"))
 	_btn_open_git.pressed.connect(func(): _open_contribute_panel(false))
 	_controls_flow.add_child(_btn_open_git)
 
