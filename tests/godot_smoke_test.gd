@@ -211,6 +211,8 @@ func _run_tests() -> void:
 	assert(not unchanged, "Unchanged tiles must skip Image pixel writes")
 	inst.map_world.setup_world(cities, contributors)
 	var t2 := Time.get_ticks_msec()
+	assert(inst.map_world.get_visible_city_labels(0.12).size() == 1, "Zoomed-out mobile view must only show occupied/selected city labels")
+	assert(inst.map_world.get_visible_city_labels(1.0).size() == cities.size(), "Zoomed-in view must show all city labels")
 	print("Perf smoke: get_base_grid=%dms, incremental setup_world=%dms" % [t1 - t0, t2 - t1])
 
 	print("ALL GODOT SMOKE TESTS PASSED!")

@@ -839,7 +839,7 @@ func _update_screen_city_labels(delta := 0.0) -> void:
 		_cached_label_style.content_margin_top = 2
 		_cached_label_style.content_margin_bottom = 2
 
-	var labels := map_world.get_visible_city_labels()
+	var labels := map_world.get_visible_city_labels(cam_zoom)
 	while _city_label_pool.size() < labels.size():
 		var lbl := Label.new()
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE

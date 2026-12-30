@@ -249,7 +249,8 @@ func get_contributor_world_position(contributor_id: String) -> Vector2:
 	return Vector2(-1, -1)
 
 
-func get_visible_city_labels() -> Array[Dictionary]:
+func get_visible_city_labels(cam_zoom := -1.0) -> Array[Dictionary]:
+	var z := _camera_zoom if cam_zoom < 0.0 else cam_zoom
 	var result: Array[Dictionary] = []
 	var q := search_query.strip_edges().to_lower()
 	for node in city_nodes:
@@ -258,12 +259,12 @@ func get_visible_city_labels() -> Array[Dictionary]:
 		var is_sel := selected_kind == "city" and selected_id == str(node["id"])
 		var has_members := members.size() > 0
 		var matches := not q.is_empty() and (str(node["name_lower"]).contains(q) or str(node["state_lower"]).contains(q))
-		if is_sel or has_members or matches or _camera_zoom >= 0.72:
+		if is_sel or has_members or matches or z >= 0.72:
 			var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
 			var w: Dictionary = weather_by_city.get(str(city["id"]), {})
 			if not w.is_empty():
 				var temp_i := roundi(float(w.get("temp_c", 0.0)))
-				if is_sel or _camera_zoom >= 1.15:
+				if is_sel or z >= 1.15:
 					label = "%s • %d°C %s" % [label, temp_i, str(w.get("short", ""))]
 				else:
 					label = "%s • %d°C" % [label, temp_i]
