@@ -4,6 +4,7 @@ import { BrazilPixelRenderer } from './engine/renderer';
 import { generateBrazilMapGrid } from './map/brazilMapData';
 import { renderAvatarPreviewDataUrl } from './sprites/pixelSprites';
 import { renderInspector } from './ui/inspector';
+import { renderRankingPanel } from './ui/ranking';
 import type {
   CitiesFile,
   City,
@@ -28,6 +29,10 @@ async function bootstrap(): Promise<void> {
   const statCommits = document.getElementById('stat-commits')!;
   const pendingDock = document.getElementById('pending-dock')!;
   const pendingList = document.getElementById('pending-list')!;
+  const rankingPanel = document.getElementById('ranking-panel')!;
+  const rankingList = document.getElementById('ranking-list')!;
+  const btnRanking = document.getElementById('btn-ranking')!;
+  const btnCloseRanking = document.getElementById('btn-close-ranking')!;
 
   const [citiesRes, contributorsRes] = await Promise.all([
     fetch('./data/cities.json'),
@@ -74,6 +79,26 @@ async function bootstrap(): Promise<void> {
       }
     );
   };
+
+  // Ranking de commits
+  const setRankingVisible = (visible: boolean): void => {
+    rankingPanel.classList.toggle('hidden', !visible);
+    btnRanking.classList.toggle('active', visible);
+  };
+  setRankingVisible(window.innerWidth >= 860);
+
+  renderRankingPanel(rankingList, contributors, cityById, (contributor, city) => {
+    if (city) {
+      const pos = renderer.getCityWorldPosition(city.id);
+      if (pos) camera.focusWorldPoint(pos.wx, pos.wy, 2.3);
+    }
+    selectTarget({ kind: 'contributor', contributor, city });
+  });
+
+  btnRanking.addEventListener('click', () => {
+    setRankingVisible(rankingPanel.classList.contains('hidden'));
+  });
+  btnCloseRanking.addEventListener('click', () => setRankingVisible(false));
 
   // Pending dock for contributors without a city assigned yet
   const pendingContributors = contributors.filter((c) => !c.cityId || !cityById.has(c.cityId));

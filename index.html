@@ -44,6 +44,9 @@
             placeholder="Buscar dev ou cidade..."
             aria-label="Buscar contribuidor ou cidade"
           />
+          <button id="btn-ranking" class="pixel-btn" type="button" title="Mostrar ou ocultar ranking de commits">
+            RANKING
+          </button>
           <button id="btn-fit" class="pixel-btn" type="button" title="Centralizar Brasil">
             CENTRALIZAR
           </button>
@@ -54,6 +57,16 @@
 
       <main class="stage-wrap">
         <canvas id="map-canvas"></canvas>
+
+        <aside id="ranking-panel" class="ranking-panel" aria-label="Ranking de commits">
+          <div class="ranking-header">
+            <span class="ranking-title">RANKING DE COMMITS</span>
+            <button id="btn-close-ranking" class="close-btn-inline" type="button" aria-label="Ocultar ranking">
+              X
+            </button>
+          </div>
+          <ol id="ranking-list" class="ranking-list"></ol>
+        </aside>
 
         <aside id="inspector-panel" class="inspector hidden" aria-live="polite">
           <button id="btn-close-inspector" class="close-btn" type="button" aria-label="Fechar">

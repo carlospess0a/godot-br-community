@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
 import { generateBrazilMapGrid } from '../src/map/brazilMapData';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
+import { sortContributorsByCommits } from '../src/ui/ranking';
 import { findCityInText, loadCities } from '../scripts/city-matcher.mjs';
 import {
   extractGithubHandle,
@@ -111,5 +112,26 @@ describe('Sincronização de contribuidores', () => {
       authorLogin: 'joaodev',
     });
     expect(updated.contributors[0]?.cityId).toBe('manaus');
+  });
+});
+
+describe('Ranking de commits', () => {
+  it('ordena contribuidores por commits decrescentes e desempata alfabeticamente', () => {
+    const baseAppearance = {
+      skin: '#f1c27d',
+      hair: '#2b1d14',
+      shirt: '#16a34a',
+      pants: '#1e3a8a',
+      accent: '#facc15',
+      hat: 'none' as const,
+    };
+    const list: Contributor[] = [
+      { id: 'b', name: 'Bruno', cityId: 'recife', role: 'Dev', bio: '', commits: 3, appearance: baseAppearance },
+      { id: 'c', name: 'Carlos', cityId: 'recife', role: 'Dev', bio: '', commits: 10, appearance: baseAppearance },
+      { id: 'a', name: 'Ana', cityId: 'manaus', role: 'Dev', bio: '', commits: 3, appearance: baseAppearance },
+    ];
+
+    const ranked = sortContributorsByCommits(list);
+    expect(ranked.map((c) => c.id)).toEqual(['c', 'a', 'b']);
   });
 });

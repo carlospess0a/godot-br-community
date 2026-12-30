@@ -142,6 +142,12 @@ body,
   color: var(--pixel-gold);
 }
 
+.pixel-btn.active {
+  border-color: var(--pixel-gold);
+  color: var(--pixel-gold);
+  background: #0f172a;
+}
+
 .pixel-btn:active {
   transform: translate(1px, 1px);
   box-shadow: 1px 1px 0 #020617;
@@ -460,3 +466,121 @@ body,
   color: var(--muted);
   line-height: 1.25;
 }
+
+.ranking-panel {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  width: 280px;
+  max-height: calc(100% - 140px);
+  display: flex;
+  flex-direction: column;
+  padding: 10px 12px;
+  background: rgba(17, 28, 46, 0.94);
+  border: 2px solid var(--panel-border);
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.55);
+  z-index: 12;
+}
+
+.ranking-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.ranking-title {
+  font-family: var(--font-pixel);
+  font-size: 8px;
+  color: var(--pixel-gold);
+}
+
+.close-btn-inline {
+  background: #1e293b;
+  color: var(--muted);
+  border: 1px solid #475569;
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  width: 20px;
+  height: 20px;
+  cursor: pointer;
+}
+
+.close-btn-inline:hover {
+  color: #fff;
+  border-color: var(--pixel-gold);
+}
+
+.ranking-list {
+  list-style: none;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ranking-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: #0b1320;
+  border: 2px solid #334155;
+  color: var(--text);
+  font-family: var(--font-retro);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ranking-item:hover {
+  border-color: var(--pixel-gold);
+}
+
+.rank-pos {
+  font-family: var(--font-pixel);
+  font-size: 8px;
+  color: var(--muted);
+  min-width: 24px;
+}
+
+.rank-gold { color: #facc15; }
+.rank-silver { color: #e2e8f0; }
+.rank-bronze { color: #fb923c; }
+
+.rank-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.rank-name {
+  font-size: 19px;
+  line-height: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rank-city {
+  font-size: 16px;
+  color: var(--muted);
+  line-height: 1.05;
+}
+
+.rank-commits {
+  font-family: var(--font-pixel);
+  font-size: 9px;
+  color: var(--pixel-green);
+  background: #052e16;
+  border: 1px solid #166534;
+  padding: 3px 6px;
+}
+
+.ranking-empty {
+  font-size: 18px;
+  color: var(--muted);
+}
+
