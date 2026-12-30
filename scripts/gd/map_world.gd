@@ -6,6 +6,7 @@ const WORLD_H := BrazilMap.MAP_ROWS * BrazilMap.TILE_SIZE
 
 var tiles := PackedInt32Array()
 var terrain_texture: ImageTexture = null
+var _ocean_tile_texture: ImageTexture = null
 var clearing_stats := {}
 
 var city_nodes: Array[Dictionary] = []
@@ -21,6 +22,12 @@ var _camera_zoom := 1.0
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	var ocean_img := Image.create(BrazilMap.TILE_SIZE * 2, BrazilMap.TILE_SIZE * 2, false, Image.FORMAT_RGBA8)
+	for oy in range(2):
+		for ox in range(2):
+			var c := BrazilMap.COL_DEEP_A if (ox + oy) % 2 == 0 else BrazilMap.COL_DEEP_B
+			ocean_img.fill_rect(Rect2i(ox * BrazilMap.TILE_SIZE, oy * BrazilMap.TILE_SIZE, BrazilMap.TILE_SIZE, BrazilMap.TILE_SIZE), c)
+	_ocean_tile_texture = ImageTexture.create_from_image(ocean_img)
 	for i in range(12):
 		clouds.append({
 			"x": float((i * 137) % WORLD_W),
@@ -131,8 +138,11 @@ func pick_at_world_pos(world_pos: Vector2) -> Dictionary:
 
 
 func _draw() -> void:
-	# Seamless deep-ocean backdrop beyond the baked 1280x1280 grid
-	draw_rect(Rect2(-1600, -1600, WORLD_W + 3200, WORLD_H + 3200), BrazilMap.COL_DEEP_A)
+	# Seamless tiled deep-ocean backdrop beyond the baked 1280x1280 grid
+	if _ocean_tile_texture != null:
+		draw_texture_rect(_ocean_tile_texture, Rect2(-1600, -1600, WORLD_W + 3200, WORLD_H + 3200), true)
+	else:
+		draw_rect(Rect2(-1600, -1600, WORLD_W + 3200, WORLD_H + 3200), BrazilMap.COL_DEEP_A)
 
 	if terrain_texture != null:
 		draw_texture(terrain_texture, Vector2.ZERO)

@@ -128,9 +128,6 @@ static func bake_terrain_texture(tiles: PackedInt32Array, cols := MAP_COLS, rows
 			var idx := y * cols + x
 			var tile := tiles[idx]
 			var checker := (x + y) % 2 == 0
-			var edge_dist := mini(mini(x, cols - 1 - x), mini(y, rows - 1 - y))
-			if tile == TileKind.DEEP_OCEAN and edge_dist < 8:
-				checker = true
 			var color := _tile_color(tile, checker)
 			img.fill_rect(Rect2i(x * tile_size, y * tile_size, tile_size, tile_size), color)
 

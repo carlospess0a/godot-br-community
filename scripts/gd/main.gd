@@ -371,6 +371,7 @@ func _build_ui() -> void:
 	_inspector_body = VBoxContainer.new()
 	_inspector_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_inspector_body.add_theme_constant_override("separation", 8)
+	_inspector_body.minimum_size_changed.connect(func(): call_deferred("_apply_responsive_layout"))
 	_inspector_scroll.add_child(_inspector_body)
 
 	# Legend Card
@@ -506,15 +507,17 @@ func _apply_responsive_layout() -> void:
 	_toast_panel.size = Vector2(minf(440.0, vp.x - 24.0), 40.0)
 
 	var ranking_needed_h := 74.0 + float(maxi(1, contributors.size())) * 54.0
-	var insp_needed_h := _inspector_body.get_combined_minimum_size().y + 66.0
+	var insp_needed_h := _inspector_body.get_combined_minimum_size().y + 62.0
 
 	if is_mobile:
 		var rank_max_h := minf(320.0, vp.y * 0.46)
 		_ranking_panel.position = Vector2(8, top_h + 8)
 		_ranking_panel.size = Vector2(vp.x - 16, minf(ranking_needed_h, rank_max_h))
 
-		var insp_h := clampf(insp_needed_h, 160.0, minf(360.0, vp.y * 0.52))
+		var insp_h := clampf(insp_needed_h, 120.0, minf(360.0, vp.y * 0.52))
 		_inspector_panel.position = Vector2(8, maxf(top_h + 8, vp.y - insp_h - 8))
+		_inspector_panel.size = Vector2(vp.x - 16, insp_h)
+		_inspector_panel.reset_size()
 		_inspector_panel.size = Vector2(vp.x - 16, insp_h)
 
 		_legend_panel.position = Vector2(vp.x - 224, vp.y - 118)
@@ -530,8 +533,13 @@ func _apply_responsive_layout() -> void:
 		_ranking_panel.size = Vector2(292, clampf(ranking_needed_h, 124.0, rank_max_h))
 
 		var insp_max_h := maxf(220.0, vp.y - top_h - 150.0)
+		var content_h := _inspector_body.get_combined_minimum_size().y
+		var scroll_h := minf(content_h, insp_max_h - 62.0)
+		_inspector_scroll.custom_minimum_size = Vector2(0, scroll_h)
+		var insp_h := clampf(scroll_h + 62.0, 120.0, insp_max_h)
 		_inspector_panel.position = Vector2(vp.x - 344, top_h + 14)
-		_inspector_panel.size = Vector2(330, clampf(insp_needed_h, 170.0, insp_max_h))
+		_inspector_panel.custom_minimum_size = Vector2(330, 0)
+		_inspector_panel.size = Vector2(330, insp_h)
 
 		_legend_panel.position = Vector2(vp.x - 266, vp.y - 118)
 		_legend_panel.size = Vector2(252, 104)
