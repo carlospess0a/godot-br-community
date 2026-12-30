@@ -81,6 +81,7 @@ var _mobile_search_open := false
 func _ready() -> void:
 	_load_data()
 	_build_ui()
+	_sync_window_scale_to_css()
 	_refresh_world_and_ui()
 
 	camera.world_tapped.connect(_on_world_tapped)
@@ -90,8 +91,31 @@ func _ready() -> void:
 	supabase.github_contributors_loaded.connect(_on_github_contributors_loaded)
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
 	supabase.city_saved.connect(_on_city_saved)
-	get_viewport().size_changed.connect(_apply_responsive_layout)
+	get_viewport().size_changed.connect(_on_viewport_resized)
 	_apply_responsive_layout()
+	_ranking_panel.visible = not _is_mobile_layout()
+	camera.fit_to_viewport(get_viewport_rect().size)
+
+
+func _on_viewport_resized() -> void:
+	_sync_window_scale_to_css()
+	_apply_responsive_layout()
+
+
+func _sync_window_scale_to_css() -> void:
+	var win := get_window()
+	if win == null:
+		return
+	if OS.has_feature("web"):
+		var css_w := int(JavaScriptBridge.eval("window.innerWidth || 1280", true))
+		var css_h := int(JavaScriptBridge.eval("window.innerHeight || 720", true))
+		if css_w > 0 and css_h > 0:
+			win.content_scale_size = Vector2i(css_w, css_h)
+	else:
+		var win_size := DisplayServer.window_get_size()
+		var scale := maxf(1.0, DisplayServer.screen_get_scale())
+		if win_size.x > 0 and win_size.y > 0:
+			win.content_scale_size = Vector2i(roundi(float(win_size.x) / scale), roundi(float(win_size.y) / scale))
 
 
 func _process(delta: float) -> void:
