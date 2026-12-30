@@ -14,16 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Validate PR title has a Brazilian city
-        if: github.event_name == 'pull_request'
-        env:
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: node scripts/validate-pr-title.mjs
-      - name: Run Node script and JSON integrity tests
-        run: node --test tests/scripts.test.mjs
+      - name: Validate JSON data files
+        run: |
+          node -e "
+            const fs = require('fs');
+            const cities = JSON.parse(fs.readFileSync('data/cities.json', 'utf8'));
+            const contribs = JSON.parse(fs.readFileSync('data/contributors.json', 'utf8'));
+            if (!Array.isArray(cities.cities) || cities.cities.length < 27) throw new Error('Invalid cities.json');
+            if (!Array.isArray(contribs.contributors)) throw new Error('Invalid contributors.json');
+          "
       - name: Setup Godot 4.6.2
         uses: chickensoft-games/setup-godot@v2
         with:

@@ -53,15 +53,28 @@ func _run_tests() -> void:
 	var matched := SupabaseClient.match_contributor_for_login("CarlosPess0a", contributors)
 	assert(str(matched.get("id", "")) == "carlospess0a", "Expected GitHub login match to carlospess0a")
 
-	# Realtime profile merge test (live city change + new GitHub visitor)
-	var merged := SupabaseClient.merge_contributors_with_profiles(contributors, [
-		{"github_username": "carlospess0a", "city_id": "salvador"},
-		{"github_username": "novadev", "city_id": "manaus"},
-	])
+	# Realtime profile + GitHub contributors API merge test
+	var merged := SupabaseClient.merge_contributors_with_profiles(
+		contributors,
+		[
+			{"github_username": "carlospess0a", "city_id": "salvador"},
+			{"github_username": "novadev", "city_id": "manaus"},
+		],
+		[
+			{"login": "carlospess0a", "contributions": 42, "type": "User"},
+			{"login": "commitdev", "contributions": 5, "type": "User"},
+			{"login": "github-actions[bot]", "contributions": 99, "type": "Bot"},
+		]
+	)
 	var carlos_merged := SupabaseClient.match_contributor_for_login("carlospess0a", merged)
 	var nova_merged := SupabaseClient.match_contributor_for_login("novadev", merged)
+	var commit_merged := SupabaseClient.match_contributor_for_login("commitdev", merged)
+	var bot_merged := SupabaseClient.match_contributor_for_login("github-actions[bot]", merged)
 	assert(str(carlos_merged.get("cityId", "")) == "salvador", "Expected remote profile city override")
+	assert(int(carlos_merged.get("commits", 0)) == 42, "Expected GitHub API commit count update")
 	assert(str(nova_merged.get("cityId", "")) == "manaus", "Expected new GitHub member placed in Manaus")
+	assert(int(commit_merged.get("commits", 0)) == 5, "Expected new GitHub committer added automatically")
+	assert(bot_merged.is_empty(), "Expected bot accounts to be excluded")
 
 	# Instantiate Main scene and verify scripts + ready ran cleanly
 	var main_scene := load("res://scenes/main.tscn") as PackedScene

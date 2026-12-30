@@ -19,9 +19,26 @@ var _city_labels_overlay: Control
 var _city_label_pool: Array[Label] = []
 
 var _topbar: PanelContainer
-var _main_row: BoxContainer
+var _main_row: HBoxContainer
+var _brand_title_lbl: Label
 var _brand_sub_lbl: Label
+var _stats_box: HBoxContainer
+var _controls_flow: HBoxContainer
 var _search_input: LineEdit
+var _btn_mobile_search: Button
+var _mobile_search_bar: PanelContainer
+var _mobile_search_input: LineEdit
+
+var _bottom_bar: PanelContainer
+var _bottom_row: HBoxContainer
+var _btn_mob_ranking: Button
+var _btn_mob_fit: Button
+var _btn_mob_zoom_in: Button
+var _btn_mob_zoom_out: Button
+var _btn_mob_login: Button
+var _btn_mob_player: Button
+var _btn_mob_logout: Button
+
 var _btn_ranking: Button
 var _btn_fit: Button
 var _btn_zoom_in: Button
@@ -58,6 +75,7 @@ var _current_github_login := ""
 var _current_login_contributor := {}
 var _active_selection_kind := ""
 var _active_selection_id := ""
+var _mobile_search_open := false
 
 
 func _ready() -> void:
@@ -69,6 +87,7 @@ func _ready() -> void:
 	supabase.session_changed.connect(_on_supabase_session_changed)
 	supabase.auth_error.connect(_on_supabase_auth_error)
 	supabase.profiles_loaded.connect(_on_profiles_loaded)
+	supabase.github_contributors_loaded.connect(_on_github_contributors_loaded)
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
 	supabase.city_saved.connect(_on_city_saved)
 	get_viewport().size_changed.connect(_apply_responsive_layout)
@@ -97,10 +116,15 @@ func _load_data() -> void:
 
 
 func _refresh_world_and_ui() -> void:
-	contributors = SupabaseClient.merge_contributors_with_profiles(base_contributors, supabase.remote_profiles)
+	contributors = SupabaseClient.merge_contributors_with_profiles(
+		base_contributors,
+		supabase.remote_profiles,
+		supabase.github_contributors
+	)
 	if not _current_github_login.is_empty():
 		_current_login_contributor = SupabaseClient.match_contributor_for_login(_current_github_login, contributors)
 		_btn_my_player.text = "@" + _current_github_login
+		_btn_mob_player.text = "@" + _current_github_login
 
 	var stats := map_world.setup_world(cities, contributors)
 
@@ -115,6 +139,7 @@ func _refresh_world_and_ui() -> void:
 	_stat_players_val.text = str(contributors.size())
 	_stat_cities_val.text = str(occupied.size())
 	_stat_commits_val.text = str(total_commits)
+	_btn_mob_ranking.text = "RANK (%d)" % contributors.size()
 
 	var pct := float(stats.get("cleared_percent", 0.0))
 	var cleared_tiles := int(stats.get("cleared_tiles", 0))
@@ -156,24 +181,24 @@ func _build_ui() -> void:
 	_ui_root.add_child(_topbar)
 
 	var top_margin := MarginContainer.new()
-	top_margin.add_theme_constant_override("margin_left", 14)
-	top_margin.add_theme_constant_override("margin_right", 14)
-	top_margin.add_theme_constant_override("margin_top", 8)
-	top_margin.add_theme_constant_override("margin_bottom", 8)
+	top_margin.add_theme_constant_override("margin_left", 12)
+	top_margin.add_theme_constant_override("margin_right", 12)
+	top_margin.add_theme_constant_override("margin_top", 6)
+	top_margin.add_theme_constant_override("margin_bottom", 6)
 	_topbar.add_child(top_margin)
 
-	_main_row = BoxContainer.new()
-	_main_row.add_theme_constant_override("separation", 12)
+	_main_row = HBoxContainer.new()
+	_main_row.add_theme_constant_override("separation", 10)
 	top_margin.add_child(_main_row)
 
 	var brand_wrap := HBoxContainer.new()
-	brand_wrap.add_theme_constant_override("separation", 10)
+	brand_wrap.add_theme_constant_override("separation", 8)
 	brand_wrap.alignment = BoxContainer.ALIGNMENT_CENTER
 	brand_wrap.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_main_row.add_child(brand_wrap)
 
 	var badge := _make_panel(Color("#15803d"), Color("#facc15"), 2, 4, false)
-	badge.custom_minimum_size = Vector2(34, 34)
+	badge.custom_minimum_size = Vector2(32, 32)
 	badge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	brand_wrap.add_child(badge)
 	var badge_lbl := Label.new()
@@ -191,14 +216,13 @@ func _build_ui() -> void:
 
 	var title_row := HBoxContainer.new()
 	title_row.add_theme_constant_override("separation", 8)
-	title_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	brand_box.add_child(title_row)
 
-	var title_lbl := Label.new()
-	title_lbl.text = "GODOT BR COMMUNITY"
-	title_lbl.add_theme_color_override("font_color", Color("#facc15"))
-	title_lbl.add_theme_font_size_override("font_size", 15)
-	title_row.add_child(title_lbl)
+	_brand_title_lbl = Label.new()
+	_brand_title_lbl.text = "GODOT BR COMMUNITY"
+	_brand_title_lbl.add_theme_color_override("font_color", Color("#facc15"))
+	_brand_title_lbl.add_theme_font_size_override("font_size", 15)
+	title_row.add_child(_brand_title_lbl)
 
 	var rt_wrap := HBoxContainer.new()
 	rt_wrap.add_theme_constant_override("separation", 5)
@@ -223,63 +247,181 @@ func _build_ui() -> void:
 	_brand_sub_lbl.add_theme_font_size_override("font_size", 11)
 	brand_box.add_child(_brand_sub_lbl)
 
-	var stats_box := HBoxContainer.new()
-	stats_box.add_theme_constant_override("separation", 6)
-	stats_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_main_row.add_child(stats_box)
-	_stat_players_val = _add_stat_pill(stats_box, "JOGADORES")
-	_stat_cities_val = _add_stat_pill(stats_box, "CIDADES")
-	_stat_commits_val = _add_stat_pill(stats_box, "COMMITS")
+	_stats_box = HBoxContainer.new()
+	_stats_box.add_theme_constant_override("separation", 6)
+	_stats_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_main_row.add_child(_stats_box)
+	_stat_players_val = _add_stat_pill(_stats_box, "JOGADORES")
+	_stat_cities_val = _add_stat_pill(_stats_box, "CIDADES")
+	_stat_commits_val = _add_stat_pill(_stats_box, "COMMITS")
 
-	var controls_flow := HFlowContainer.new()
-	controls_flow.add_theme_constant_override("h_separation", 6)
-	controls_flow.add_theme_constant_override("v_separation", 6)
-	controls_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	controls_flow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	controls_flow.alignment = FlowContainer.ALIGNMENT_END
-	_main_row.add_child(controls_flow)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_main_row.add_child(spacer)
+
+	# Mobile search toggle inside topbar
+	_btn_mobile_search = _make_button("BUSCAR")
+	_btn_mobile_search.custom_minimum_size = Vector2(72, 40)
+	_btn_mobile_search.visible = false
+	_btn_mobile_search.pressed.connect(func():
+		_mobile_search_open = not _mobile_search_open
+		_mobile_search_bar.visible = _mobile_search_open
+		if _mobile_search_open:
+			_mobile_search_input.grab_focus()
+		_apply_responsive_layout()
+	)
+	_main_row.add_child(_btn_mobile_search)
+
+	# Desktop controls in topbar
+	_controls_flow = HBoxContainer.new()
+	_controls_flow.add_theme_constant_override("separation", 6)
+	_controls_flow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_main_row.add_child(_controls_flow)
 
 	_search_input = LineEdit.new()
 	_search_input.placeholder_text = "Buscar dev ou cidade..."
 	_search_input.custom_minimum_size = Vector2(180, 32)
 	_search_input.text_changed.connect(func(txt: String): map_world.search_query = txt)
 	_search_input.text_submitted.connect(_on_search_submitted)
-	controls_flow.add_child(_search_input)
+	_controls_flow.add_child(_search_input)
 
 	_btn_ranking = _make_button("RANKING")
 	_btn_ranking.pressed.connect(func(): _set_ranking_visible(not _ranking_panel.visible))
-	controls_flow.add_child(_btn_ranking)
+	_controls_flow.add_child(_btn_ranking)
 
 	_btn_fit = _make_button("CENTRALIZAR")
 	_btn_fit.pressed.connect(func(): camera.fly_to_viewport_fit(get_viewport_rect().size))
-	controls_flow.add_child(_btn_fit)
+	_controls_flow.add_child(_btn_fit)
 
 	_btn_zoom_in = _make_button("+")
 	_btn_zoom_in.custom_minimum_size = Vector2(32, 32)
 	_btn_zoom_in.pressed.connect(func(): camera.zoom_at_screen_point(1.25, get_viewport_rect().size * 0.5, get_viewport_rect().size))
-	controls_flow.add_child(_btn_zoom_in)
+	_controls_flow.add_child(_btn_zoom_in)
 
 	_btn_zoom_out = _make_button("-")
 	_btn_zoom_out.custom_minimum_size = Vector2(32, 32)
 	_btn_zoom_out.pressed.connect(func(): camera.zoom_at_screen_point(0.8, get_viewport_rect().size * 0.5, get_viewport_rect().size))
-	controls_flow.add_child(_btn_zoom_out)
+	_controls_flow.add_child(_btn_zoom_out)
 
 	_btn_github_login = _make_button("ENTRAR GITHUB", Color("#15803d"), Color("#4ade80"), Color("#166534"))
 	_btn_github_login.pressed.connect(_on_github_login_pressed)
-	controls_flow.add_child(_btn_github_login)
+	_controls_flow.add_child(_btn_github_login)
 
 	_btn_my_player = _make_button("@player", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
 	_btn_my_player.visible = false
 	_btn_my_player.pressed.connect(_focus_logged_player)
-	controls_flow.add_child(_btn_my_player)
+	_controls_flow.add_child(_btn_my_player)
 
 	_btn_github_logout = _make_button("SAIR")
 	_btn_github_logout.visible = false
 	_btn_github_logout.pressed.connect(func(): supabase.sign_out())
-	controls_flow.add_child(_btn_github_logout)
+	_controls_flow.add_child(_btn_github_logout)
 
-	# Left Panel: Jogadores & Ranking
-	_ranking_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.94), Color("#263549"), 2, 6, true)
+	# Mobile Expandable Search Drawer
+	_mobile_search_bar = _make_panel(Color(0.055, 0.09, 0.16, 0.97), Color("#263549"), 2, 6, true)
+	_mobile_search_bar.visible = false
+	_mobile_search_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ui_root.add_child(_mobile_search_bar)
+
+	var msearch_margin := MarginContainer.new()
+	msearch_margin.add_theme_constant_override("margin_left", 8)
+	msearch_margin.add_theme_constant_override("margin_right", 8)
+	msearch_margin.add_theme_constant_override("margin_top", 8)
+	msearch_margin.add_theme_constant_override("margin_bottom", 8)
+	_mobile_search_bar.add_child(msearch_margin)
+
+	var msearch_row := HBoxContainer.new()
+	msearch_row.add_theme_constant_override("separation", 6)
+	msearch_margin.add_child(msearch_row)
+
+	_mobile_search_input = LineEdit.new()
+	_mobile_search_input.placeholder_text = "Buscar jogador ou cidade..."
+	_mobile_search_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_mobile_search_input.custom_minimum_size = Vector2(0, 44)
+	_mobile_search_input.add_theme_font_size_override("font_size", 16)
+	_mobile_search_input.text_changed.connect(func(txt: String):
+		map_world.search_query = txt
+		_search_input.text = txt
+	)
+	_mobile_search_input.text_submitted.connect(func(txt: String):
+		_on_search_submitted(txt)
+		_mobile_search_open = false
+		_mobile_search_bar.visible = false
+		_apply_responsive_layout()
+	)
+	msearch_row.add_child(_mobile_search_input)
+
+	var msearch_go := _make_button("IR", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+	msearch_go.custom_minimum_size = Vector2(52, 44)
+	msearch_go.pressed.connect(func():
+		_on_search_submitted(_mobile_search_input.text)
+		_mobile_search_open = false
+		_mobile_search_bar.visible = false
+		_apply_responsive_layout()
+	)
+	msearch_row.add_child(msearch_go)
+
+	# Mobile Thumbs-First Bottom Action Bar (44px+ targets)
+	_bottom_bar = _make_panel(Color(0.055, 0.09, 0.16, 0.98), Color("#263549"), 2, 0, true)
+	_bottom_bar.visible = false
+	_bottom_bar.mouse_filter = Control.MOUSE_FILTER_STOP
+	_ui_root.add_child(_bottom_bar)
+
+	var bot_margin := MarginContainer.new()
+	bot_margin.add_theme_constant_override("margin_left", 8)
+	bot_margin.add_theme_constant_override("margin_right", 8)
+	bot_margin.add_theme_constant_override("margin_top", 6)
+	bot_margin.add_theme_constant_override("margin_bottom", 6)
+	_bottom_bar.add_child(bot_margin)
+
+	_bottom_row = HBoxContainer.new()
+	_bottom_row.add_theme_constant_override("separation", 6)
+	_bottom_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	bot_margin.add_child(_bottom_row)
+
+	_btn_mob_ranking = _make_button("RANK (0)")
+	_btn_mob_ranking.custom_minimum_size = Vector2(0, 44)
+	_btn_mob_ranking.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mob_ranking.pressed.connect(func(): _set_ranking_visible(not _ranking_panel.visible))
+	_bottom_row.add_child(_btn_mob_ranking)
+
+	_btn_mob_fit = _make_button("BRASIL")
+	_btn_mob_fit.custom_minimum_size = Vector2(0, 44)
+	_btn_mob_fit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mob_fit.pressed.connect(func(): camera.fly_to_viewport_fit(get_viewport_rect().size))
+	_bottom_row.add_child(_btn_mob_fit)
+
+	_btn_mob_zoom_in = _make_button("+")
+	_btn_mob_zoom_in.custom_minimum_size = Vector2(44, 44)
+	_btn_mob_zoom_in.pressed.connect(func(): camera.zoom_at_screen_point(1.25, get_viewport_rect().size * 0.5, get_viewport_rect().size))
+	_bottom_row.add_child(_btn_mob_zoom_in)
+
+	_btn_mob_zoom_out = _make_button("-")
+	_btn_mob_zoom_out.custom_minimum_size = Vector2(44, 44)
+	_btn_mob_zoom_out.pressed.connect(func(): camera.zoom_at_screen_point(0.8, get_viewport_rect().size * 0.5, get_viewport_rect().size))
+	_bottom_row.add_child(_btn_mob_zoom_out)
+
+	_btn_mob_login = _make_button("ENTRAR", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+	_btn_mob_login.custom_minimum_size = Vector2(0, 44)
+	_btn_mob_login.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mob_login.pressed.connect(_on_github_login_pressed)
+	_bottom_row.add_child(_btn_mob_login)
+
+	_btn_mob_player = _make_button("@player", Color("#1e3a8a"), Color("#38bdf8"), Color("#1d4ed8"))
+	_btn_mob_player.custom_minimum_size = Vector2(0, 44)
+	_btn_mob_player.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_mob_player.visible = false
+	_btn_mob_player.pressed.connect(_focus_logged_player)
+	_bottom_row.add_child(_btn_mob_player)
+
+	_btn_mob_logout = _make_button("SAIR")
+	_btn_mob_logout.custom_minimum_size = Vector2(54, 44)
+	_btn_mob_logout.visible = false
+	_btn_mob_logout.pressed.connect(func(): supabase.sign_out())
+	_bottom_row.add_child(_btn_mob_logout)
+
+	# Left Panel / Mobile Bottom-Sheet: Jogadores & Ranking
+	_ranking_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.96), Color("#263549"), 2, 8, true)
 	_ranking_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_root.add_child(_ranking_panel)
 
@@ -305,7 +447,7 @@ func _build_ui() -> void:
 	var rank_title := Label.new()
 	rank_title.text = "JOGADORES & RANKING"
 	rank_title.add_theme_color_override("font_color", Color("#facc15"))
-	rank_title.add_theme_font_size_override("font_size", 13)
+	rank_title.add_theme_font_size_override("font_size", 14)
 	rank_title_box.add_child(rank_title)
 
 	_left_total_label = Label.new()
@@ -315,7 +457,7 @@ func _build_ui() -> void:
 	rank_title_box.add_child(_left_total_label)
 
 	var btn_close_rank := _make_button("X")
-	btn_close_rank.custom_minimum_size = Vector2(26, 26)
+	btn_close_rank.custom_minimum_size = Vector2(36, 36)
 	btn_close_rank.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_close_rank.pressed.connect(func(): _set_ranking_visible(false))
 	rank_head.add_child(btn_close_rank)
@@ -331,7 +473,7 @@ func _build_ui() -> void:
 	_ranking_scroll.add_child(_ranking_list)
 
 	# Inspector Panel
-	_inspector_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.96), Color("#facc15"), 2, 6, true)
+	_inspector_panel = _make_panel(Color(0.055, 0.09, 0.16, 0.97), Color("#facc15"), 2, 8, true)
 	_inspector_panel.visible = false
 	_inspector_panel.mouse_filter = Control.MOUSE_FILTER_STOP
 	_ui_root.add_child(_inspector_panel)
@@ -359,7 +501,7 @@ func _build_ui() -> void:
 	insp_top.add_child(insp_hint)
 
 	var btn_close_insp := _make_button("X", Color("#b91c1c"), Color("#fca5a5"), Color("#991b1b"))
-	btn_close_insp.custom_minimum_size = Vector2(26, 26)
+	btn_close_insp.custom_minimum_size = Vector2(36, 36)
 	btn_close_insp.pressed.connect(_clear_selection)
 	insp_top.add_child(btn_close_insp)
 
@@ -382,12 +524,12 @@ func _build_ui() -> void:
 	var leg_margin := MarginContainer.new()
 	leg_margin.add_theme_constant_override("margin_left", 12)
 	leg_margin.add_theme_constant_override("margin_right", 12)
-	leg_margin.add_theme_constant_override("margin_top", 10)
-	leg_margin.add_theme_constant_override("margin_bottom", 10)
+	leg_margin.add_theme_constant_override("margin_top", 8)
+	leg_margin.add_theme_constant_override("margin_bottom", 8)
 	_legend_panel.add_child(leg_margin)
 
 	var leg_col := VBoxContainer.new()
-	leg_col.add_theme_constant_override("separation", 6)
+	leg_col.add_theme_constant_override("separation", 5)
 	leg_margin.add_child(leg_col)
 
 	var leg_title := Label.new()
@@ -454,6 +596,7 @@ func _build_ui() -> void:
 
 	_toast_label = Label.new()
 	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_toast_label.add_theme_color_override("font_color", Color("#f0fdf4"))
 	_toast_label.add_theme_font_size_override("font_size", 13)
 	toast_margin.add_child(_toast_label)
@@ -489,45 +632,75 @@ func _create_ui_theme() -> Theme:
 	return t
 
 
+func _is_mobile_layout() -> bool:
+	var vp := get_viewport_rect().size
+	return vp.x < 768.0
+
+
 func _apply_responsive_layout() -> void:
 	var vp := get_viewport_rect().size
 	var is_mobile := vp.x < 768.0
-	_main_row.vertical = is_mobile
-	_brand_sub_lbl.visible = vp.x >= 1340.0 or is_mobile
 
-	# Single-row height on desktop, compact two-block on mobile
-	var top_h := 132.0 if is_mobile else 58.0
+	_controls_flow.visible = not is_mobile
+	_stats_box.visible = not is_mobile
+	_btn_mobile_search.visible = is_mobile
+	_bottom_bar.visible = is_mobile
+	_brand_sub_lbl.visible = vp.x >= 1340.0
+	_brand_title_lbl.text = "GODOT BR" if vp.x < 430.0 else "GODOT BR COMMUNITY"
+
+	var top_h := 50.0 if is_mobile else 58.0
 	_topbar.custom_minimum_size = Vector2(0, top_h)
 	_topbar.offset_left = 0.0
 	_topbar.offset_top = 0.0
 	_topbar.offset_right = 0.0
 	_topbar.offset_bottom = top_h
 
-	_toast_panel.position = Vector2(maxf(12.0, (vp.x - 440.0) * 0.5), top_h + 12.0)
-	_toast_panel.size = Vector2(minf(440.0, vp.x - 24.0), 40.0)
-
 	var ranking_needed_h := 74.0 + float(maxi(1, contributors.size())) * 54.0
-	var insp_needed_h := _inspector_body.get_combined_minimum_size().y + 62.0
 
 	if is_mobile:
-		var rank_max_h := minf(320.0, vp.y * 0.46)
-		_ranking_panel.position = Vector2(8, top_h + 8)
-		_ranking_panel.size = Vector2(vp.x - 16, minf(ranking_needed_h, rank_max_h))
+		var bot_h := 58.0
+		_bottom_bar.position = Vector2(0, vp.y - bot_h)
+		_bottom_bar.size = Vector2(vp.x, bot_h)
 
-		var insp_h := clampf(insp_needed_h, 120.0, minf(360.0, vp.y * 0.52))
-		_inspector_panel.position = Vector2(8, maxf(top_h + 8, vp.y - insp_h - 8))
+		_mobile_search_bar.visible = _mobile_search_open
+		_mobile_search_bar.position = Vector2(8, top_h + 6)
+		_mobile_search_bar.size = Vector2(vp.x - 16, 60)
+
+		var toast_y := top_h + (72.0 if _mobile_search_open else 8.0)
+		_toast_panel.position = Vector2(8, toast_y)
+		_toast_panel.size = Vector2(vp.x - 16, 46)
+
+		# Single-sheet discipline on mobile so panels never collide
+		var sheet_max_h := maxf(180.0, (vp.y - top_h - bot_h - 24.0) * 0.62)
+
+		var rank_h := clampf(ranking_needed_h, 130.0, sheet_max_h)
+		_ranking_panel.position = Vector2(8, vp.y - bot_h - rank_h - 8)
+		_ranking_panel.size = Vector2(vp.x - 16, rank_h)
+
+		var insp_content_h := _inspector_body.get_combined_minimum_size().y
+		var insp_scroll_h := minf(insp_content_h, sheet_max_h - 70.0)
+		_inspector_scroll.custom_minimum_size = Vector2(0, insp_scroll_h)
+		var insp_h := clampf(insp_scroll_h + 70.0, 140.0, sheet_max_h)
+		_inspector_panel.custom_minimum_size = Vector2(vp.x - 16, 0)
+		_inspector_panel.position = Vector2(8, vp.y - bot_h - insp_h - 8)
 		_inspector_panel.size = Vector2(vp.x - 16, insp_h)
-		_inspector_panel.reset_size()
-		_inspector_panel.size = Vector2(vp.x - 16, insp_h)
 
-		_legend_panel.position = Vector2(vp.x - 224, vp.y - 118)
-		_legend_panel.size = Vector2(216, 110)
+		var any_sheet_open := _ranking_panel.visible or _inspector_panel.visible
+		_legend_panel.visible = not any_sheet_open
+		_legend_panel.position = Vector2(vp.x - 226, vp.y - bot_h - 108)
+		_legend_panel.size = Vector2(218, 100)
 
-		_pending_panel.position = Vector2(8, vp.y - 108)
-		_pending_panel.size = Vector2(maxf(140.0, vp.x - 240), 100)
-		if _ranking_panel.visible and vp.x < 520:
-			_set_ranking_visible(false)
+		_pending_panel.position = Vector2(8, vp.y - bot_h - 108)
+		_pending_panel.size = Vector2(maxf(130.0, vp.x - 242), 100)
+		if any_sheet_open:
+			_pending_panel.visible = false
 	else:
+		_mobile_search_bar.visible = false
+		_legend_panel.visible = true
+
+		_toast_panel.position = Vector2(maxf(12.0, (vp.x - 440.0) * 0.5), top_h + 12.0)
+		_toast_panel.size = Vector2(minf(440.0, vp.x - 24.0), 40.0)
+
 		var rank_max_h := maxf(160.0, vp.y - top_h - 140.0)
 		_ranking_panel.position = Vector2(14, top_h + 14)
 		_ranking_panel.size = Vector2(292, clampf(ranking_needed_h, 124.0, rank_max_h))
@@ -654,9 +827,9 @@ func _rebuild_ranking() -> void:
 		hbox.add_child(cnt_lbl)
 
 		row_btn.pressed.connect(func():
-			_select_contributor(c, city)
-			if get_viewport_rect().size.x < 768.0:
+			if _is_mobile_layout():
 				_set_ranking_visible(false)
+			_select_contributor(c, city)
 		)
 		_ranking_list.add_child(row_btn)
 
@@ -676,7 +849,7 @@ func _rebuild_pending_dock() -> void:
 		chip.pressed.connect(func(): _select_contributor(c, {}))
 		_pending_list.add_child(chip)
 
-	_pending_panel.visible = count > 0
+	_pending_panel.visible = count > 0 and not (_is_mobile_layout() and (_ranking_panel.visible or _inspector_panel.visible))
 
 
 static func sort_contributors_by_commits(list: Array) -> Array:
@@ -707,6 +880,8 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 	_active_selection_id = str(c.get("id", ""))
 	map_world.selected_kind = "contributor"
 	map_world.selected_id = _active_selection_id
+	if _is_mobile_layout():
+		_ranking_panel.visible = false
 	if not city.is_empty():
 		var pos := map_world.get_city_world_position(str(city["id"]))
 		if pos.x >= 0.0:
@@ -719,6 +894,8 @@ func _select_city(city: Dictionary, members: Array) -> void:
 	_active_selection_id = str(city.get("id", ""))
 	map_world.selected_kind = "city"
 	map_world.selected_id = _active_selection_id
+	if _is_mobile_layout():
+		_ranking_panel.visible = false
 	var pos := map_world.get_city_world_position(_active_selection_id)
 	if pos.x >= 0.0:
 		camera.fly_to_world_point(pos, maxf(camera.zoom.x, 2.35))
@@ -755,6 +932,7 @@ func _clear_selection() -> void:
 	map_world.selected_kind = ""
 	map_world.selected_id = ""
 	_inspector_panel.visible = false
+	call_deferred("_apply_responsive_layout")
 
 
 func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
@@ -814,6 +992,7 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 
 	if not city.is_empty():
 		var city_btn := _make_button("VER CIDADE: " + str(city["name"]).to_upper())
+		city_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 34)
 		city_btn.pressed.connect(func(): _select_city(city, _get_city_members(str(city["id"]))))
 		_inspector_body.add_child(city_btn)
 
@@ -847,10 +1026,12 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 		var my_city_id := str(_current_login_contributor.get("cityId", ""))
 		if my_city_id == city_id:
 			var already_btn := _make_button("VOCÊ MORA AQUI", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
+			already_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 			already_btn.disabled = true
 			_inspector_body.add_child(already_btn)
 		else:
 			var claim_btn := _make_button("MORAR AQUI (AO VIVO)", Color("#15803d"), Color("#4ade80"), Color("#166534"))
+			claim_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 			claim_btn.pressed.connect(func():
 				claim_btn.disabled = true
 				claim_btn.text = "SALVANDO..."
@@ -859,6 +1040,7 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 			_inspector_body.add_child(claim_btn)
 	else:
 		var login_hint := _make_button("ENTRAR GITHUB PARA MORAR AQUI", Color("#1e293b"), Color("#38bdf8"), Color("#1d4ed8"))
+		login_hint.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 		login_hint.pressed.connect(_on_github_login_pressed)
 		_inspector_body.add_child(login_hint)
 
@@ -877,6 +1059,7 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 	else:
 		for m in members:
 			var mbtn := _make_button("%s  (%d commits)" % [str(m.get("name", "")), int(m.get("commits", 0))])
+			mbtn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 			mbtn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			mbtn.icon = PixelSprites.create_character_texture(m.get("appearance", {}), 2, false)
 			mbtn.pressed.connect(func(): _select_contributor(m, city))
@@ -904,6 +1087,8 @@ func _on_search_submitted(query: String) -> void:
 func _on_github_login_pressed() -> void:
 	_btn_github_login.disabled = true
 	_btn_github_login.text = "CONECTANDO..."
+	_btn_mob_login.disabled = true
+	_btn_mob_login.text = "..."
 	supabase.start_github_login()
 
 
@@ -911,24 +1096,36 @@ func _on_supabase_session_changed(github_login: String) -> void:
 	_current_github_login = github_login
 	_btn_github_login.disabled = false
 	_btn_github_login.text = "ENTRAR GITHUB"
+	_btn_mob_login.disabled = false
+	_btn_mob_login.text = "ENTRAR"
 
 	if github_login.is_empty():
 		_current_login_contributor = {}
 		_btn_github_login.visible = true
 		_btn_my_player.visible = false
 		_btn_github_logout.visible = false
+		_btn_mob_login.visible = true
+		_btn_mob_player.visible = false
+		_btn_mob_logout.visible = false
 		_refresh_world_and_ui()
 		return
 
 	_btn_github_login.visible = false
 	_btn_my_player.visible = true
 	_btn_github_logout.visible = true
+	_btn_mob_login.visible = false
+	_btn_mob_player.visible = true
+	_btn_mob_logout.visible = true
 	_refresh_world_and_ui()
 	_show_toast("Logado como @%s! Clique em qualquer cidade para morar nela." % github_login)
 	_focus_logged_player()
 
 
 func _on_profiles_loaded(_profiles: Array) -> void:
+	_refresh_world_and_ui()
+
+
+func _on_github_contributors_loaded(_gh_contributors: Array) -> void:
 	_refresh_world_and_ui()
 
 
@@ -952,6 +1149,8 @@ func _on_city_saved(city_id: String) -> void:
 func _on_supabase_auth_error(msg: String) -> void:
 	_btn_github_login.disabled = false
 	_btn_github_login.text = "ENTRAR GITHUB"
+	_btn_mob_login.disabled = false
+	_btn_mob_login.text = "ENTRAR"
 	_clear_inspector_body()
 	_inspector_panel.visible = true
 	var title := Label.new()
@@ -1002,6 +1201,9 @@ func _show_toast(message: String) -> void:
 
 func _set_ranking_visible(visible_state: bool) -> void:
 	_ranking_panel.visible = visible_state
+	if visible_state and _is_mobile_layout():
+		_inspector_panel.visible = false
+	call_deferred("_apply_responsive_layout")
 
 
 func _clear_inspector_body() -> void:

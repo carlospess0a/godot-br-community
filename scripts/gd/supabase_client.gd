@@ -4,24 +4,28 @@ extends Node
 signal session_changed(github_login: String)
 signal auth_error(message: String)
 signal profiles_loaded(profiles: Array)
+signal github_contributors_loaded(gh_contributors: Array)
 signal realtime_status_changed(connected: bool)
 signal city_saved(city_id: String)
 
 const SUPABASE_URL := "https://ynyyusjtacnhfumknrmu.supabase.co"
 const SUPABASE_REALTIME_URL := "wss://ynyyusjtacnhfumknrmu.supabase.co/realtime/v1/websocket"
 const SUPABASE_PUBLISHABLE_KEY := "sb_publishable_tTEepjmMiSHeDgLfiMTxlg_SK6DTiO9"
+const GITHUB_CONTRIBUTORS_URL := "https://api.github.com/repos/carlospess0a/godot-br-community/contributors?per_page=100"
 const SESSION_PATH := "user://supabase_session.json"
 const LOCAL_PORTS: Array[int] = [54329, 54330, 54331, 54332]
 
 var current_session := {}
 var current_github_login := ""
 var remote_profiles: Array = []
+var github_contributors: Array = []
 
 var _pending_verifier := ""
 var _tcp_server: TCPServer = null
 var _callback_port := 0
 var _http_auth: HTTPRequest = null
 var _http_profiles: HTTPRequest = null
+var _http_github: HTTPRequest = null
 
 var _ws := WebSocketPeer.new()
 var _ws_started := false
@@ -30,6 +34,7 @@ var _ws_ref := 1
 var _heartbeat_timer := 0.0
 var _reconnect_timer := 0.0
 var _poll_timer := 0.0
+var _gh_poll_timer := 0.0
 
 
 func _ready() -> void:
@@ -39,12 +44,16 @@ func _ready() -> void:
 	_http_profiles = HTTPRequest.new()
 	_http_profiles.accept_gzip = false
 	add_child(_http_profiles)
+	_http_github = HTTPRequest.new()
+	_http_github.accept_gzip = false
+	add_child(_http_github)
 
 	_load_saved_session()
 	if OS.has_feature("web"):
 		_check_web_oauth_callback()
 
 	fetch_all_profiles()
+	fetch_github_contributors()
 	_connect_realtime()
 
 
@@ -56,6 +65,11 @@ func _process(delta: float) -> void:
 	if _poll_timer >= 15.0:
 		_poll_timer = 0.0
 		fetch_all_profiles()
+
+	_gh_poll_timer += delta
+	if _gh_poll_timer >= 90.0:
+		_gh_poll_timer = 0.0
+		fetch_github_contributors()
 
 
 func start_github_login() -> void:
@@ -72,7 +86,7 @@ func start_github_login() -> void:
 
 	_callback_port = _start_local_server()
 	if _callback_port <= 0:
-		auth_error.emit("Nao foi possivel abrir porta local para callback OAuth.")
+		auth_error.emit("Não foi possível abrir porta local para callback OAuth.")
 		return
 
 	var redirect_to := "http://127.0.0.1:%d/callback" % _callback_port
@@ -99,6 +113,18 @@ func fetch_all_profiles() -> void:
 	])
 	_http_profiles.request_completed.connect(_on_profiles_fetched, CONNECT_ONE_SHOT)
 	_http_profiles.request(url, headers, HTTPClient.METHOD_GET)
+
+
+func fetch_github_contributors() -> void:
+	if _http_github == null:
+		return
+	if _http_github.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
+		return
+	var headers := PackedStringArray([
+		"Accept: application/vnd.github+json",
+	])
+	_http_github.request_completed.connect(_on_github_contributors_fetched, CONNECT_ONE_SHOT)
+	_http_github.request(GITHUB_CONTRIBUTORS_URL, headers, HTTPClient.METHOD_GET)
 
 
 func update_my_city(city_id: String) -> void:
@@ -135,13 +161,14 @@ func update_my_city(city_id: String) -> void:
 	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
 		req.queue_free()
 		if code >= 200 and code < 300:
-			var parsed: Variant = JSON.parse_string(resp_body.get_string_from_utf8())
+			var text := resp_body.get_string_from_utf8().strip_edges()
+			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
 			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
 				_upsert_local_profile(parsed[0])
 			city_saved.emit(city_id)
 			fetch_all_profiles()
 		else:
-			auth_error.emit("Nao foi possivel salvar cidade (HTTP %d)." % code)
+			auth_error.emit("Não foi possível salvar cidade (HTTP %d)." % code)
 	)
 	req.request(url, headers, HTTPClient.METHOD_POST, body)
 
@@ -194,12 +221,40 @@ static func generate_appearance_from_seed(seed_text: String) -> Dictionary:
 	}
 
 
-static func merge_contributors_with_profiles(base_contributors: Array, profiles: Array) -> Array:
+static func merge_contributors_with_profiles(
+	base_contributors: Array,
+	profiles: Array,
+	gh_contributors: Array = []
+) -> Array:
 	var merged: Array = []
 	for item in base_contributors:
 		if item is Dictionary:
 			merged.append(item.duplicate(true))
 
+	# 1. Merge automatic GitHub repository contributors API results
+	for gh in gh_contributors:
+		if not (gh is Dictionary):
+			continue
+		var login := str(gh.get("login", "")).strip_edges()
+		if login.is_empty() or str(gh.get("type", "")) == "Bot" or login.to_lower().contains("[bot]"):
+			continue
+		var commits_cnt := int(gh.get("contributions", 0))
+		var existing_idx := _find_index_by_login(merged, login)
+		if existing_idx >= 0:
+			merged[existing_idx]["commits"] = maxi(int(merged[existing_idx].get("commits", 0)), commits_cnt)
+		else:
+			merged.append({
+				"id": login.to_lower(),
+				"name": login,
+				"github": login,
+				"cityId": null,
+				"role": "Contribuidor",
+				"bio": "Contribuidor no GitHub! Entre com GitHub para escolher sua cidade.",
+				"commits": commits_cnt,
+				"appearance": generate_appearance_from_seed(login),
+			})
+
+	# 2. Merge live Supabase player profiles (realtime city picks & members)
 	for prof in profiles:
 		if not (prof is Dictionary):
 			continue
@@ -209,13 +264,7 @@ static func merge_contributors_with_profiles(base_contributors: Array, profiles:
 		var prof_city = prof.get("city_id", null)
 		var city_str := str(prof_city).strip_edges() if prof_city != null else ""
 
-		var existing_idx := -1
-		for i in range(merged.size()):
-			var c: Dictionary = merged[i]
-			if str(c.get("github", "")).to_lower() == gh_login.to_lower() or str(c.get("id", "")).to_lower() == gh_login.to_lower():
-				existing_idx = i
-				break
-
+		var existing_idx := _find_index_by_login(merged, gh_login)
 		if existing_idx >= 0:
 			if not city_str.is_empty():
 				merged[existing_idx]["cityId"] = city_str
@@ -234,6 +283,15 @@ static func merge_contributors_with_profiles(base_contributors: Array, profiles:
 	return merged
 
 
+static func _find_index_by_login(list: Array, login: String) -> int:
+	var target := login.to_lower()
+	for i in range(list.size()):
+		var c: Dictionary = list[i]
+		if str(c.get("github", "")).to_lower() == target or str(c.get("id", "")).to_lower() == target:
+			return i
+	return -1
+
+
 func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if code < 200 or code >= 300 or body.is_empty():
 		return
@@ -244,6 +302,18 @@ func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, 
 	if parsed is Array:
 		remote_profiles = parsed
 		profiles_loaded.emit(remote_profiles)
+
+
+func _on_github_contributors_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if code < 200 or code >= 300 or body.is_empty():
+		return
+	var text := body.get_string_from_utf8().strip_edges()
+	if text.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(text)
+	if parsed is Array:
+		github_contributors = parsed
+		github_contributors_loaded.emit(github_contributors)
 
 
 func _upsert_local_profile(record: Dictionary) -> void:
@@ -378,7 +448,7 @@ func _poll_oauth_loopback() -> void:
 	var code := _extract_query_param_from_http(raw_req, "code")
 	var err := _extract_query_param_from_http(raw_req, "error_description")
 
-	var body_html := "<html><body style='font-family:monospace;background:#081524;color:#f8fafc;padding:32px'><h2>Login concluido!</h2><p>Pode fechar esta aba e voltar para o Godot BR Community.</p></body></html>"
+	var body_html := "<html><body style='font-family:monospace;background:#081524;color:#f8fafc;padding:32px'><h2>Login concluído!</h2><p>Pode fechar esta aba e voltar para o Godot BR Community.</p></body></html>"
 	if not err.is_empty():
 		body_html = "<html><body style='font-family:monospace;background:#081524;color:#fca5a5;padding:32px'><h2>Falha no login</h2><p>" + err.uri_decode() + "</p></body></html>"
 
@@ -425,14 +495,14 @@ func _exchange_pkce_code(auth_code: String, code_verifier: String) -> void:
 	_http_auth.request_completed.connect(_on_token_response, CONNECT_ONE_SHOT)
 	var err := _http_auth.request(url, headers, HTTPClient.METHOD_POST, payload)
 	if err != OK:
-		auth_error.emit("Erro HTTP ao trocar codigo PKCE.")
+		auth_error.emit("Erro HTTP ao trocar código PKCE.")
 
 
 func _on_token_response(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var text := body.get_string_from_utf8().strip_edges()
 	var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
 	if response_code < 200 or response_code >= 300 or not (parsed is Dictionary):
-		var msg := str(parsed.get("error_description", parsed.get("msg", "Falha na autenticacao Supabase."))) if parsed is Dictionary else "Resposta invalida do Supabase."
+		var msg := str(parsed.get("error_description", parsed.get("msg", "Falha na autenticação Supabase."))) if parsed is Dictionary else "Resposta inválida do Supabase."
 		auth_error.emit(msg)
 		return
 
@@ -476,7 +546,8 @@ func _sync_player_profile() -> void:
 	upsert_req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
 		upsert_req.queue_free()
 		if code >= 200 and code < 300:
-			var parsed: Variant = JSON.parse_string(resp_body.get_string_from_utf8())
+			var resp_text := resp_body.get_string_from_utf8().strip_edges()
+			var parsed: Variant = JSON.parse_string(resp_text) if not resp_text.is_empty() else null
 			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
 				_upsert_local_profile(parsed[0])
 	)
