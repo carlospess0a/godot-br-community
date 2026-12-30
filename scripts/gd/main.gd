@@ -764,7 +764,9 @@ func _update_screen_city_labels() -> void:
 		_city_labels_overlay.add_child(lbl)
 		_city_label_pool.append(lbl)
 
-	var xform := get_viewport().get_canvas_transform()
+	var vp_half := get_viewport_rect().size * 0.5
+	var cam_pos := camera.position
+	var cam_zoom := camera.zoom.x
 	for i in range(_city_label_pool.size()):
 		var lbl := _city_label_pool[i]
 		if i >= labels.size():
@@ -774,7 +776,7 @@ func _update_screen_city_labels() -> void:
 		lbl.visible = true
 		lbl.text = str(item["text"])
 		lbl.add_theme_color_override("font_color", Color("#fde047") if bool(item["has_members"]) or bool(item["is_selected"]) else Color("#f8fafc"))
-		var screen_pos: Vector2 = xform * (item["world_pos"] as Vector2)
+		var screen_pos: Vector2 = ((item["world_pos"] as Vector2) - cam_pos) * cam_zoom + vp_half
 		var sz := lbl.get_combined_minimum_size()
 		lbl.position = Vector2(roundf(screen_pos.x - sz.x * 0.5), roundf(screen_pos.y - sz.y))
 
