@@ -27,6 +27,8 @@ var _callback_port := 0
 var _http_auth: HTTPRequest = null
 var _http_profiles: HTTPRequest = null
 var _http_github: HTTPRequest = null
+var _is_refreshing := false
+var _refresh_waiters: Array[Callable] = []
 
 var _ws := WebSocketPeer.new()
 var _ws_started := false
@@ -36,6 +38,7 @@ var _heartbeat_timer := 0.0
 var _reconnect_timer := 0.0
 var _poll_timer := 0.0
 var _gh_poll_timer := 0.0
+var _refresh_timer := 0.0
 
 
 func _ready() -> void:
@@ -71,6 +74,12 @@ func _process(delta: float) -> void:
 	if _gh_poll_timer >= 90.0:
 		_gh_poll_timer = 0.0
 		fetch_github_contributors()
+
+	_refresh_timer += delta
+	if _refresh_timer >= 60.0:
+		_refresh_timer = 0.0
+		if not current_session.is_empty() and is_session_expiring(current_session, 180) and not _is_refreshing:
+			_refresh_session()
 
 
 func start_github_login() -> void:
@@ -129,10 +138,9 @@ func fetch_github_contributors() -> void:
 
 
 func update_my_city(city_id: String) -> void:
-	var access_token := str(current_session.get("access_token", ""))
 	var user: Dictionary = current_session.get("user", {})
 	var user_id := str(user.get("id", ""))
-	if access_token.is_empty() or user_id.is_empty() or current_github_login.is_empty():
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
 		auth_error.emit("Entre com GitHub primeiro para escolher sua cidade.")
 		return
 
@@ -141,10 +149,7 @@ func update_my_city(city_id: String) -> void:
 	var now_iso := Time.get_datetime_string_from_system(true, true) + "Z"
 
 	var url := "%s/rest/v1/player_profiles?on_conflict=id" % SUPABASE_URL
-	var headers := PackedStringArray([
-		"Content-Type: application/json",
-		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
-		"Authorization: Bearer " + access_token,
+	var extra_headers := PackedStringArray([
 		"Prefer: resolution=merge-duplicates,return=representation",
 	])
 	var body := JSON.stringify({
@@ -159,29 +164,27 @@ func update_my_city(city_id: String) -> void:
 		"updated_at": now_iso,
 	})
 
-	var req := HTTPRequest.new()
-	req.accept_gzip = false
-	add_child(req)
-	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
-		req.queue_free()
-		if code >= 200 and code < 300:
-			var text := resp_body.get_string_from_utf8().strip_edges()
-			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
-			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
-				_upsert_local_profile(parsed[0])
+	_authed_request(
+		HTTPClient.METHOD_POST,
+		url,
+		extra_headers,
+		body,
+		func(resp_body: PackedByteArray):
+			_upsert_profile_from_response(resp_body)
 			city_saved.emit(city_id)
-			fetch_all_profiles()
-		else:
-			auth_error.emit("Não foi possível salvar cidade (HTTP %d)." % code)
+			fetch_all_profiles(),
+		func(code: int, err_msg: String):
+			if code == 401 and not err_msg.is_empty():
+				auth_error.emit(err_msg)
+			else:
+				auth_error.emit("Não foi possível salvar cidade (HTTP %d)." % code)
 	)
-	req.request(url, headers, HTTPClient.METHOD_POST, body)
 
 
 func start_travel_to_city(from_world: Vector2, dest_city_id: String, to_world: Vector2, current_city_id := "") -> void:
-	var access_token := str(current_session.get("access_token", ""))
 	var user: Dictionary = current_session.get("user", {})
 	var user_id := str(user.get("id", ""))
-	if access_token.is_empty() or user_id.is_empty() or current_github_login.is_empty():
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
 		auth_error.emit("Entre com GitHub primeiro para viajar.")
 		return
 
@@ -209,44 +212,36 @@ func start_travel_to_city(from_world: Vector2, dest_city_id: String, to_world: V
 		payload_dict["city_id"] = current_city_id
 
 	var url := "%s/rest/v1/player_profiles?on_conflict=id" % SUPABASE_URL
-	var headers := PackedStringArray([
-		"Content-Type: application/json",
-		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
-		"Authorization: Bearer " + access_token,
+	var extra_headers := PackedStringArray([
 		"Prefer: resolution=merge-duplicates,return=representation",
 	])
 
-	var req := HTTPRequest.new()
-	req.accept_gzip = false
-	add_child(req)
-	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
-		req.queue_free()
-		if code >= 200 and code < 300:
-			var text := resp_body.get_string_from_utf8().strip_edges()
-			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
-			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
-				_upsert_local_profile(parsed[0])
+	_authed_request(
+		HTTPClient.METHOD_POST,
+		url,
+		extra_headers,
+		JSON.stringify(payload_dict),
+		func(resp_body: PackedByteArray):
+			_upsert_profile_from_response(resp_body)
 			travel_started.emit(dest_city_id, duration_sec)
-			fetch_all_profiles()
-		else:
-			auth_error.emit("Não foi possível iniciar viagem (HTTP %d)." % code)
+			fetch_all_profiles(),
+		func(code: int, err_msg: String):
+			if code == 401 and not err_msg.is_empty():
+				auth_error.emit(err_msg)
+			else:
+				auth_error.emit("Não foi possível iniciar viagem (HTTP %d)." % code)
 	)
-	req.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(payload_dict))
 
 
 func finalize_arrived_city(dest_city_id: String) -> void:
-	var access_token := str(current_session.get("access_token", ""))
 	var user: Dictionary = current_session.get("user", {})
 	var user_id := str(user.get("id", ""))
-	if access_token.is_empty() or user_id.is_empty():
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty():
 		return
 
 	var now_iso := BrazilMap.format_unix_iso_utc(Time.get_unix_time_from_system())
 	var url := "%s/rest/v1/player_profiles?id=eq.%s" % [SUPABASE_URL, user_id.uri_encode()]
-	var headers := PackedStringArray([
-		"Content-Type: application/json",
-		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
-		"Authorization: Bearer " + access_token,
+	var extra_headers := PackedStringArray([
 		"Prefer: return=representation",
 	])
 	var body := JSON.stringify({
@@ -254,18 +249,16 @@ func finalize_arrived_city(dest_city_id: String) -> void:
 		"last_seen_at": now_iso,
 		"updated_at": now_iso,
 	})
-	var req := HTTPRequest.new()
-	req.accept_gzip = false
-	add_child(req)
-	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
-		req.queue_free()
-		if code >= 200 and code < 300:
-			var text := resp_body.get_string_from_utf8().strip_edges()
-			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
-			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
-				_upsert_local_profile(parsed[0])
+	_authed_request(
+		HTTPClient.METHOD_PATCH,
+		url,
+		extra_headers,
+		body,
+		func(resp_body: PackedByteArray):
+			_upsert_profile_from_response(resp_body),
+		func(_code: int, _err_msg: String):
+			pass
 	)
-	req.request(url, headers, HTTPClient.METHOD_PATCH, body)
 
 
 static func extract_github_login(user: Dictionary) -> String:
@@ -615,7 +608,7 @@ func _on_token_response(_result: int, response_code: int, _headers: PackedString
 		auth_error.emit(msg)
 		return
 
-	current_session = parsed
+	current_session = _normalize_session(parsed)
 	_save_session(current_session)
 	var user: Dictionary = current_session.get("user", {})
 	current_github_login = extract_github_login(user)
@@ -625,10 +618,9 @@ func _on_token_response(_result: int, response_code: int, _headers: PackedString
 
 
 func _sync_player_profile() -> void:
-	var access_token := str(current_session.get("access_token", ""))
 	var user: Dictionary = current_session.get("user", {})
 	var user_id := str(user.get("id", ""))
-	if access_token.is_empty() or user_id.is_empty() or current_github_login.is_empty():
+	if str(current_session.get("access_token", "")).is_empty() or user_id.is_empty() or current_github_login.is_empty():
 		return
 
 	var meta: Dictionary = user.get("user_metadata", {})
@@ -636,10 +628,7 @@ func _sync_player_profile() -> void:
 	var now_iso := Time.get_datetime_string_from_system(true, true) + "Z"
 
 	var url := "%s/rest/v1/player_profiles?on_conflict=id" % SUPABASE_URL
-	var headers := PackedStringArray([
-		"Content-Type: application/json",
-		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
-		"Authorization: Bearer " + access_token,
+	var extra_headers := PackedStringArray([
 		"Prefer: resolution=merge-duplicates,return=representation",
 	])
 	var body := JSON.stringify({
@@ -649,18 +638,194 @@ func _sync_player_profile() -> void:
 		"last_seen_at": now_iso,
 		"updated_at": now_iso,
 	})
-	var upsert_req := HTTPRequest.new()
-	upsert_req.accept_gzip = false
-	add_child(upsert_req)
-	upsert_req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
-		upsert_req.queue_free()
-		if code >= 200 and code < 300:
-			var resp_text := resp_body.get_string_from_utf8().strip_edges()
-			var parsed: Variant = JSON.parse_string(resp_text) if not resp_text.is_empty() else null
-			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
-				_upsert_local_profile(parsed[0])
+	_authed_request(
+		HTTPClient.METHOD_POST,
+		url,
+		extra_headers,
+		body,
+		func(resp_body: PackedByteArray):
+			_upsert_profile_from_response(resp_body),
+		func(_code: int, _err_msg: String):
+			pass
 	)
-	upsert_req.request(url, headers, HTTPClient.METHOD_POST, body)
+
+
+func _upsert_profile_from_response(resp_body: PackedByteArray) -> void:
+	var resp_text := resp_body.get_string_from_utf8().strip_edges()
+	var parsed: Variant = JSON.parse_string(resp_text) if not resp_text.is_empty() else null
+	if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
+		_upsert_local_profile(parsed[0])
+
+
+func _authed_request(
+	method: int,
+	url: String,
+	extra_headers: PackedStringArray,
+	body: String,
+	on_success: Callable,
+	on_failure: Callable,
+	allow_retry := true
+) -> void:
+	if str(current_session.get("access_token", "")).is_empty():
+		on_failure.call(401, "Entre com GitHub primeiro.")
+		return
+
+	if allow_retry and is_session_expiring(current_session, 30):
+		_refresh_session(func(ok: bool):
+			if ok:
+				_send_authed_http(method, url, extra_headers, body, on_success, on_failure, false)
+			elif current_session.is_empty():
+				on_failure.call(401, "Sua sessão expirou. Entre com GitHub novamente.")
+			else:
+				on_failure.call(0, "Não foi possível renovar a sessão.")
+		)
+		return
+
+	_send_authed_http(method, url, extra_headers, body, on_success, on_failure, allow_retry)
+
+
+func _send_authed_http(
+	method: int,
+	url: String,
+	extra_headers: PackedStringArray,
+	body: String,
+	on_success: Callable,
+	on_failure: Callable,
+	allow_retry: bool
+) -> void:
+	var access_token := str(current_session.get("access_token", ""))
+	if access_token.is_empty():
+		on_failure.call(401, "Sua sessão expirou. Entre com GitHub novamente.")
+		return
+
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+		"Authorization: Bearer " + access_token,
+	])
+	for h in extra_headers:
+		headers.append(h)
+
+	var req := HTTPRequest.new()
+	req.accept_gzip = false
+	add_child(req)
+	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
+		req.queue_free()
+		if code >= 200 and code < 300:
+			on_success.call(resp_body)
+		elif code == 401 and allow_retry:
+			_refresh_session(func(ok: bool):
+				if ok:
+					_send_authed_http(method, url, extra_headers, body, on_success, on_failure, false)
+				elif current_session.is_empty():
+					on_failure.call(401, "Sua sessão expirou. Entre com GitHub novamente.")
+				else:
+					on_failure.call(401, "Sessão expirada (HTTP 401). Entre com GitHub novamente.")
+			)
+		else:
+			on_failure.call(code, "")
+	)
+	req.request(url, headers, method, body)
+
+
+func _refresh_session(on_done: Callable = Callable()) -> void:
+	if on_done.is_valid():
+		_refresh_waiters.append(on_done)
+	if _is_refreshing:
+		return
+
+	var refresh_token := str(current_session.get("refresh_token", ""))
+	if refresh_token.is_empty():
+		sign_out()
+		_resolve_refresh_waiters(false)
+		return
+
+	_is_refreshing = true
+	var url := "%s/auth/v1/token?grant_type=refresh_token" % SUPABASE_URL
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+	])
+	var payload := JSON.stringify({"refresh_token": refresh_token})
+
+	var req := HTTPRequest.new()
+	req.accept_gzip = false
+	add_child(req)
+	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
+		req.queue_free()
+		_is_refreshing = false
+		var text := resp_body.get_string_from_utf8().strip_edges()
+		var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
+		if code >= 200 and code < 300 and parsed is Dictionary and parsed.has("access_token"):
+			if not parsed.has("user") and current_session.has("user"):
+				parsed["user"] = current_session["user"]
+			current_session = _normalize_session(parsed)
+			_save_session(current_session)
+			var login := extract_github_login(current_session.get("user", {}))
+			if not login.is_empty():
+				current_github_login = login
+			session_changed.emit(current_github_login)
+			_rejoin_realtime()
+			_resolve_refresh_waiters(true)
+			return
+
+		if code >= 400 and code < 500:
+			sign_out()
+		_resolve_refresh_waiters(false)
+	)
+	var err := req.request(url, headers, HTTPClient.METHOD_POST, payload)
+	if err != OK:
+		req.queue_free()
+		_is_refreshing = false
+		_resolve_refresh_waiters(false)
+
+
+func _resolve_refresh_waiters(ok: bool) -> void:
+	var waiters := _refresh_waiters.duplicate()
+	_refresh_waiters.clear()
+	for cb in waiters:
+		if cb.is_valid():
+			cb.call(ok)
+
+
+static func extract_jwt_exp(token: String) -> int:
+	var parts := token.split(".")
+	if parts.size() < 2:
+		return 0
+	var payload_b64 := parts[1].replace("-", "+").replace("_", "/")
+	while payload_b64.length() % 4 != 0:
+		payload_b64 += "="
+	var raw := Marshalls.base64_to_raw(payload_b64)
+	if raw.is_empty():
+		return 0
+	var parsed: Variant = JSON.parse_string(raw.get_string_from_utf8())
+	if parsed is Dictionary:
+		return int(parsed.get("exp", 0))
+	return 0
+
+
+static func is_session_expiring(session: Dictionary, leeway_sec := 60, now_unix := -1.0) -> bool:
+	var access_token := str(session.get("access_token", ""))
+	if access_token.is_empty():
+		return false
+	var exp_unix := int(session.get("expires_at", 0))
+	if exp_unix <= 0:
+		exp_unix = extract_jwt_exp(access_token)
+	if exp_unix <= 0:
+		return true
+	var cur := Time.get_unix_time_from_system() if now_unix < 0.0 else now_unix
+	return cur >= float(exp_unix - leeway_sec)
+
+
+static func _normalize_session(session: Dictionary) -> Dictionary:
+	var copy := session.duplicate(true)
+	if int(copy.get("expires_at", 0)) <= 0:
+		var jwt_exp := extract_jwt_exp(str(copy.get("access_token", "")))
+		if jwt_exp > 0:
+			copy["expires_at"] = jwt_exp
+		else:
+			copy["expires_at"] = int(Time.get_unix_time_from_system()) + int(copy.get("expires_in", 3600))
+	return copy
 
 
 func _save_session(session: Dictionary) -> void:
@@ -677,10 +842,17 @@ func _load_saved_session() -> void:
 		return
 	var parsed: Variant = JSON.parse_string(f.get_as_text())
 	if parsed is Dictionary and parsed.has("access_token"):
-		current_session = parsed
-		current_github_login = extract_github_login(parsed.get("user", {}))
+		current_session = _normalize_session(parsed)
+		current_github_login = extract_github_login(current_session.get("user", {}))
 		if not current_github_login.is_empty():
 			call_deferred("emit_signal", "session_changed", current_github_login)
+		if is_session_expiring(current_session, 120):
+			call_deferred("_refresh_session", func(ok: bool):
+				if ok:
+					_sync_player_profile()
+			)
+		else:
+			call_deferred("_sync_player_profile")
 
 
 func _start_local_server() -> int:

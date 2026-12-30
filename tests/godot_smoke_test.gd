@@ -137,6 +137,13 @@ func _run_tests() -> void:
 	var midpoint_pt := recife_w.lerp(bsb_w, 0.5) / float(BrazilMap.TILE_SIZE)
 	assert(regrown_tiles[int(midpoint_pt.y) * BrazilMap.MAP_COLS + int(midpoint_pt.x)] == BrazilMap.TileKind.FOREST, "Interior trail must regrow to green forest")
 
+	# JWT expiration parsing & session expiry detection
+	var fake_payload := Marshalls.raw_to_base64("{\"exp\":1800000000,\"sub\":\"test\"}".to_utf8_buffer()).replace("+", "-").replace("/", "_").replace("=", "")
+	var fake_jwt := "eyJhbGciOiJFUzI1NiJ9." + fake_payload + ".sig"
+	assert(SupabaseClient.extract_jwt_exp(fake_jwt) == 1800000000, "Must decode JWT exp claim")
+	assert(SupabaseClient.is_session_expiring({"access_token": fake_jwt}, 60, 1799999950.0), "Session within leeway must be marked expiring")
+	assert(not SupabaseClient.is_session_expiring({"access_token": fake_jwt}, 60, 1799999000.0), "Fresh session must not be marked expiring")
+
 	# Instantiate Main scene and verify scripts + ready ran cleanly
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "main.tscn must load cleanly")
