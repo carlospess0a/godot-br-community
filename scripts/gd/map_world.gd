@@ -103,9 +103,10 @@ func get_visible_city_labels() -> Array[Dictionary]:
 		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
 		if is_sel or has_members or matches or _camera_zoom >= 1.45:
 			var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
+			var y_offset := -29.0 if has_members else -14.0
 			result.append({
 				"text": label,
-				"world_pos": node["pos"] + Vector2(0.0, -14.0),
+				"world_pos": node["pos"] + Vector2(0.0, y_offset),
 				"has_members": has_members,
 				"is_selected": is_sel or matches,
 			})
@@ -130,6 +131,9 @@ func pick_at_world_pos(world_pos: Vector2) -> Dictionary:
 
 
 func _draw() -> void:
+	# Seamless deep-ocean backdrop beyond the baked 1280x1280 grid
+	draw_rect(Rect2(-1600, -1600, WORLD_W + 3200, WORLD_H + 3200), BrazilMap.COL_DEEP_A)
+
 	if terrain_texture != null:
 		draw_texture(terrain_texture, Vector2.ZERO)
 

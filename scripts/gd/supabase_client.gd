@@ -34,8 +34,10 @@ var _poll_timer := 0.0
 
 func _ready() -> void:
 	_http_auth = HTTPRequest.new()
+	_http_auth.accept_gzip = false
 	add_child(_http_auth)
 	_http_profiles = HTTPRequest.new()
+	_http_profiles.accept_gzip = false
 	add_child(_http_profiles)
 
 	_load_saved_session()
@@ -128,6 +130,7 @@ func update_my_city(city_id: String) -> void:
 	})
 
 	var req := HTTPRequest.new()
+	req.accept_gzip = false
 	add_child(req)
 	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
 		req.queue_free()
@@ -232,9 +235,12 @@ static func merge_contributors_with_profiles(base_contributors: Array, profiles:
 
 
 func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	if code < 200 or code >= 300:
+	if code < 200 or code >= 300 or body.is_empty():
 		return
-	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	var text := body.get_string_from_utf8().strip_edges()
+	if text.is_empty():
+		return
+	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Array:
 		remote_profiles = parsed
 		profiles_loaded.emit(remote_profiles)
@@ -423,8 +429,8 @@ func _exchange_pkce_code(auth_code: String, code_verifier: String) -> void:
 
 
 func _on_token_response(_result: int, response_code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
-	var text := body.get_string_from_utf8()
-	var parsed: Variant = JSON.parse_string(text)
+	var text := body.get_string_from_utf8().strip_edges()
+	var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
 	if response_code < 200 or response_code >= 300 or not (parsed is Dictionary):
 		var msg := str(parsed.get("error_description", parsed.get("msg", "Falha na autenticacao Supabase."))) if parsed is Dictionary else "Resposta invalida do Supabase."
 		auth_error.emit(msg)
@@ -465,6 +471,7 @@ func _sync_player_profile() -> void:
 		"updated_at": now_iso,
 	})
 	var upsert_req := HTTPRequest.new()
+	upsert_req.accept_gzip = false
 	add_child(upsert_req)
 	upsert_req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
 		upsert_req.queue_free()
