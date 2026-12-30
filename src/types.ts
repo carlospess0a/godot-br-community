@@ -1,6 +1,9 @@
 export type BiomeType =
   | 'deep_ocean'
   | 'shallow_ocean'
+  | 'forest'
+  | 'cleared_edge'
+  | 'cleared'
   | 'coast'
   | 'amazonia'
   | 'caatinga'

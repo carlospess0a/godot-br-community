@@ -1,5 +1,6 @@
 import type { BiomeType, City, Contributor, MapGrid, SelectionTarget } from '../types';
 import { lonLatToGrid } from '../map/brazilGeo';
+import { applyPlayerClearings, type ClearingStats } from '../map/brazilMapData';
 import {
   drawBiomeProp,
   drawCityMarker,
@@ -10,6 +11,9 @@ import type { DioramaCamera } from './camera';
 const BIOME_PALETTE: Record<BiomeType, [string, string]> = {
   deep_ocean: ['#0d2b45', '#103554'],
   shallow_ocean: ['#1d5b8c', '#256fa8'],
+  forest: ['#1b7a3d', '#166833'],
+  cleared_edge: ['#6e853c', '#5e7332'],
+  cleared: ['#c79f62', '#b89054'],
   coast: ['#e6c88a', '#d8b674'],
   amazonia: ['#1c6b3a', '#165930'],
   caatinga: ['#b6924f', '#a17f42'],
@@ -71,7 +75,10 @@ export class BrazilPixelRenderer {
     return this.terrainCanvas.height;
   }
 
-  syncEntities(cities: City[], contributors: Contributor[]): void {
+  syncEntities(cities: City[], contributors: Contributor[]): ClearingStats {
+    const stats = applyPlayerClearings(this.grid, cities, contributors);
+    this.bakeTerrain();
+
     const byCity = new Map<string, Contributor[]>();
     for (const contributor of contributors) {
       if (!contributor.cityId) continue;
@@ -104,6 +111,8 @@ export class BrazilPixelRenderer {
         });
       });
     }
+
+    return stats;
   }
 
   getCityWorldPosition(cityId: string): { wx: number; wy: number } | null {
@@ -281,13 +290,15 @@ export class BrazilPixelRenderer {
       }
     }
 
-    // Deterministic pixel props (trees, cacti, grass tufts)
+    // Deterministic pixel props (dense green forest trees & clearing-edge stumps)
     for (let y = 1; y < rows - 1; y += 2) {
       for (let x = 1; x < cols - 1; x += 2) {
         const idx = y * cols + x;
         const biome = tiles[idx];
         const seed = Math.abs(Math.sin(x * 78.233 + y * 45.164));
-        if (seed > 0.72) {
+        const threshold =
+          biome === 'forest' ? 0.34 : biome === 'cleared_edge' ? 0.45 : 0.72;
+        if (seed > threshold) {
           drawBiomeProp(ctx, x * tileSize, y * tileSize, biome, seed);
         }
       }

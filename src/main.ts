@@ -29,6 +29,7 @@ async function bootstrap(): Promise<void> {
   const statCommits = document.getElementById('stat-commits')!;
   const pendingDock = document.getElementById('pending-dock')!;
   const pendingList = document.getElementById('pending-list')!;
+  const clearingProgress = document.getElementById('clearing-progress')!;
   const rankingPanel = document.getElementById('ranking-panel')!;
   const rankingList = document.getElementById('ranking-list')!;
   const leftTotalPlayers = document.getElementById('left-total-players')!;
@@ -55,7 +56,8 @@ async function bootstrap(): Promise<void> {
 
   const grid = generateBrazilMapGrid();
   const renderer = new BrazilPixelRenderer(grid);
-  renderer.syncEntities(cities, contributors);
+  const clearingStats = renderer.syncEntities(cities, contributors);
+  clearingProgress.textContent = `Área aberta: ${clearingStats.clearedPercent.toFixed(1)}% (${clearingStats.clearedTiles} tiles)`;
 
   const camera = new DioramaCamera(renderer.worldWidth, renderer.worldHeight);
   let selection: SelectionTarget = null;

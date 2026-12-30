@@ -1,64 +1,13 @@
-import type { BiomeType, MapGrid } from '../types';
-import {
-  classifyBrazilBiome,
-  gridToLonLat,
-  lonLatToGrid,
-  pointInPolygon,
-} from './brazilGeo';
+import type { BiomeType, City, Contributor, MapGrid } from '../types';
+import { gridToLonLat, lonLatToGrid, pointInPolygon } from './brazilGeo';
 
 export const MAP_COLS = 160;
 export const MAP_ROWS = 160;
 export const TILE_SIZE = 8;
 
-const RIVER_PATHS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
-  // Rio Amazonas / Solimões
-  [
-    [-70.0, -4.2],
-    [-66.5, -3.3],
-    [-62.0, -3.7],
-    [-59.8, -3.1],
-    [-55.5, -2.3],
-    [-52.0, -1.4],
-    [-49.5, -0.3],
-  ],
-  // Rio São Francisco
-  [
-    [-46.2, -19.8],
-    [-44.8, -16.5],
-    [-43.5, -13.2],
-    [-41.5, -9.6],
-    [-38.5, -9.4],
-    [-36.5, -10.5],
-  ],
-  // Rio Paraná / Tietê
-  [
-    [-46.8, -23.4],
-    [-49.5, -22.2],
-    [-51.8, -20.8],
-    [-53.2, -23.4],
-    [-54.5, -25.4],
-  ],
-];
-
 function hash2D(x: number, y: number): number {
   const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
   return n - Math.floor(n);
-}
-
-function distToSegment(
-  px: number,
-  py: number,
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }
 
 export function generateBrazilMapGrid(
@@ -70,7 +19,6 @@ export function generateBrazilMapGrid(
   const tiles: BiomeType[] = new Array(cols * rows);
   const elevation = new Uint8Array(cols * rows);
 
-  // 1. Rasterize land mask
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const { lon, lat } = gridToLonLat(x + 0.5, y + 0.5, cols, rows);
@@ -80,24 +28,14 @@ export function generateBrazilMapGrid(
     }
   }
 
-  // 2. Classify land biomes, coastal beaches, shallow/deep ocean
   for (let y = 0; y < rows; y++) {
     for (let x = 0; x < cols; x++) {
       const idx = y * cols + x;
       const noise = hash2D(x, y);
 
       if (landMask[idx] === 1) {
-        const isCoastEdge = checkNeighborOcean(landMask, x, y, cols, rows, 1);
-        const { lon, lat } = gridToLonLat(x + 0.5, y + 0.5, cols, rows);
-        const isAtlanticSide = lon > -53.5 && lat > -33.7;
-
-        if (isCoastEdge && isAtlanticSide && noise > 0.25) {
-          tiles[idx] = 'coast';
-          elevation[idx] = 1;
-        } else {
-          tiles[idx] = classifyBrazilBiome(lon, lat, noise);
-          elevation[idx] = noise > 0.72 ? 3 : 2;
-        }
+        tiles[idx] = 'forest';
+        elevation[idx] = noise > 0.65 ? 3 : 2;
       } else {
         const nearShore = checkNeighborLand(landMask, x, y, cols, rows, 3);
         tiles[idx] = nearShore ? 'shallow_ocean' : 'deep_ocean';
@@ -106,55 +44,81 @@ export function generateBrazilMapGrid(
     }
   }
 
-  // 3. Carve major rivers inside land tiles
-  for (const river of RIVER_PATHS) {
-    const gridPts = river.map(([lon, lat]) => lonLatToGrid(lon, lat, cols, rows));
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < cols; x++) {
-        const idx = y * cols + x;
-        if (landMask[idx] !== 1) continue;
+  return { cols, rows, tileSize, tiles, elevation };
+}
 
-        let minDist = Infinity;
-        for (let i = 0; i < gridPts.length - 1; i++) {
-          const d = distToSegment(
-            x + 0.5,
-            y + 0.5,
-            gridPts[i].gx,
-            gridPts[i].gy,
-            gridPts[i + 1].gx,
-            gridPts[i + 1].gy
-          );
-          if (d < minDist) minDist = d;
-        }
+export interface ClearingStats {
+  totalLandTiles: number;
+  clearedTiles: number;
+  clearedPercent: number;
+}
 
-        if (minDist < 0.85) {
-          tiles[idx] = 'river';
-          elevation[idx] = 1;
+/**
+ * Applies organic clearings ("desmatamento") around every city that has
+ * at least one contributor. Areas without players stay 100% green forest.
+ */
+export function applyPlayerClearings(
+  grid: MapGrid,
+  cities: City[],
+  contributors: Contributor[]
+): ClearingStats {
+  const cityById = new Map(cities.map((c) => [c.id, c]));
+  const cityStats = new Map<string, { count: number; commits: number }>();
+
+  for (const contributor of contributors) {
+    if (!contributor.cityId || !cityById.has(contributor.cityId)) continue;
+    const prev = cityStats.get(contributor.cityId) ?? { count: 0, commits: 0 };
+    prev.count += 1;
+    prev.commits += contributor.commits || 1;
+    cityStats.set(contributor.cityId, prev);
+  }
+
+  const clearings: Array<{ gx: number; gy: number; radius: number }> = [];
+  for (const [cityId, stats] of cityStats.entries()) {
+    const city = cityById.get(cityId)!;
+    const { gx, gy } = lonLatToGrid(city.lon, city.lat, grid.cols, grid.rows);
+    const radius =
+      4.4 +
+      Math.min(5.5, (stats.count - 1) * 1.1 + Math.log2(1 + stats.commits) * 0.65);
+    clearings.push({ gx, gy, radius });
+  }
+
+  let totalLandTiles = 0;
+  let clearedTiles = 0;
+
+  for (let y = 0; y < grid.rows; y++) {
+    for (let x = 0; x < grid.cols; x++) {
+      const idx = y * grid.cols + x;
+      const tile = grid.tiles[idx];
+      if (tile === 'deep_ocean' || tile === 'shallow_ocean') continue;
+
+      totalLandTiles += 1;
+      let nextTile: BiomeType = 'forest';
+
+      for (const c of clearings) {
+        const wobble = (hash2D(x * 0.7, y * 0.7) - 0.5) * 1.1;
+        const dist = Math.hypot(x + 0.5 - c.gx, y + 0.5 - c.gy) + wobble;
+
+        if (dist < c.radius - 1.15) {
+          nextTile = 'cleared';
+          break;
         }
+        if (dist < c.radius + 0.25) {
+          nextTile = 'cleared_edge';
+        }
+      }
+
+      grid.tiles[idx] = nextTile;
+      if (nextTile === 'cleared' || nextTile === 'cleared_edge') {
+        clearedTiles += 1;
       }
     }
   }
 
-  return { cols, rows, tileSize, tiles, elevation };
-}
+  const clearedPercent =
+    totalLandTiles > 0 ? (clearedTiles / totalLandTiles) * 100 : 0;
 
-function checkNeighborOcean(
-  mask: Uint8Array,
-  x: number,
-  y: number,
-  cols: number,
-  rows: number,
-  radius: number
-): boolean {
-  for (let dy = -radius; dy <= radius; dy++) {
-    for (let dx = -radius; dx <= radius; dx++) {
-      const nx = x + dx;
-      const ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) return true;
-      if (mask[ny * cols + nx] === 0) return true;
-    }
-  }
-  return false;
+  return { totalLandTiles, clearedTiles, clearedPercent };
 }
 
 function checkNeighborLand(

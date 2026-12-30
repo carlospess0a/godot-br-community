@@ -214,12 +214,17 @@ body,
   flex-shrink: 0;
 }
 
-.swatch.amazonia { background: #1c6b3a; }
-.swatch.caatinga { background: #b6924f; }
-.swatch.cerrado { background: #75993b; }
-.swatch.mata { background: #278243; }
-.swatch.pantanal { background: #3d855c; }
-.swatch.pampa { background: #6da34d; }
+.swatch.forest { background: #1b7a3d; }
+.swatch.cleared { background: #c79f62; }
+.swatch.edge { background: #6e853c; }
+.swatch.ocean { background: #1d5b8c; }
+
+.clearing-progress {
+  margin-top: 8px;
+  font-family: var(--font-pixel);
+  font-size: 7px;
+  color: var(--pixel-gold);
+}
 
 .controls-hint {
   margin-top: 8px;

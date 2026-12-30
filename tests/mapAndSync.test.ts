@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
-import { generateBrazilMapGrid } from '../src/map/brazilMapData';
+import { applyPlayerClearings, generateBrazilMapGrid } from '../src/map/brazilMapData';
 import { DioramaCamera } from '../src/engine/camera';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
 import { sortContributorsByCommits } from '../src/ui/ranking';
@@ -165,5 +165,50 @@ describe('Movimento dinâmico da câmera', () => {
 
     cam.panByScreenDelta(20, 10);
     expect(cam.isFlying).toBe(false);
+  });
+});
+
+describe('Mapa todo verde e desmatamento por jogador', () => {
+  it('inicia 100% verde sem jogadores e abre clareira apenas ao redor da cidade ocupada', () => {
+    const rawCities = readFileSync(resolve(process.cwd(), 'public/data/cities.json'), 'utf8');
+    const { cities } = JSON.parse(rawCities) as CitiesFile;
+
+    const grid = generateBrazilMapGrid();
+    const emptyStats = applyPlayerClearings(grid, cities, []);
+    expect(emptyStats.clearedTiles).toBe(0);
+
+    const carlosOnly: Contributor[] = [
+      {
+        id: 'carlospess0a',
+        name: 'Carlos Pessoa',
+        cityId: 'recife',
+        role: 'Criador',
+        bio: '',
+        commits: 1,
+        appearance: {
+          skin: '#f1c27d',
+          hair: '#2b1d14',
+          shirt: '#16a34a',
+          pants: '#1e3a8a',
+          accent: '#facc15',
+          hat: 'crown',
+        },
+      },
+    ];
+
+    const onePlayerStats = applyPlayerClearings(grid, cities, carlosOnly);
+    expect(onePlayerStats.clearedTiles).toBeGreaterThan(20);
+    expect(onePlayerStats.clearedTiles).toBeLessThan(200);
+
+    const recife = cities.find((c) => c.id === 'recife')!;
+    const manaus = cities.find((c) => c.id === 'manaus')!;
+    const recifePos = lonLatToGrid(recife.lon, recife.lat, grid.cols, grid.rows);
+    const manausPos = lonLatToGrid(manaus.lon, manaus.lat, grid.cols, grid.rows);
+
+    const recifeTile = grid.tiles[Math.floor(recifePos.gy) * grid.cols + Math.floor(recifePos.gx)];
+    const manausTile = grid.tiles[Math.floor(manausPos.gy) * grid.cols + Math.floor(manausPos.gx)];
+
+    expect(recifeTile).toBe('cleared');
+    expect(manausTile).toBe('forest');
   });
 });

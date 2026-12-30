@@ -180,14 +180,23 @@ export function drawBiomeProp(
   const py = Math.round(y);
 
   switch (biome) {
+    case 'forest':
     case 'amazonia': {
       // Dense rounded jungle tree
-      ctx.fillStyle = '#4a2c18';
+      ctx.fillStyle = '#3b2313';
       ctx.fillRect(px + 3, py + 5, 2, 3);
       ctx.fillStyle = seed > 0.5 ? '#14532d' : '#166534';
       ctx.fillRect(px + 1, py + 1, 6, 4);
-      ctx.fillStyle = '#22c55e';
+      ctx.fillStyle = seed > 0.78 ? '#4ade80' : '#22c55e';
       ctx.fillRect(px + 2, py, 4, 2);
+      break;
+    }
+    case 'cleared_edge': {
+      // Cut pixel tree stump at the edge of a clearing
+      ctx.fillStyle = '#5c3a21';
+      ctx.fillRect(px + 2, py + 4, 4, 3);
+      ctx.fillStyle = '#e2b878';
+      ctx.fillRect(px + 2, py + 3, 4, 1);
       break;
     }
     case 'caatinga': {
