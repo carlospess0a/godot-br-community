@@ -1,6 +1,7 @@
 import './styles.css';
 import { DioramaCamera } from './engine/camera';
 import { BrazilPixelRenderer } from './engine/renderer';
+import { getPinchMetrics, type ScreenPoint } from './engine/touch';
 import { generateBrazilMapGrid } from './map/brazilMapData';
 import { renderAvatarPreviewDataUrl } from './sprites/pixelSprites';
 import { renderInspector } from './ui/inspector';
@@ -99,6 +100,9 @@ async function bootstrap(): Promise<void> {
       const pos = renderer.getCityWorldPosition(city.id);
       if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.45));
     }
+    if (window.innerWidth < 768) {
+      setRankingVisible(false);
+    }
     selectTarget({ kind: 'contributor', contributor, city });
   });
 
@@ -142,54 +146,102 @@ async function bootstrap(): Promise<void> {
   resize(true);
   window.addEventListener('resize', () => resize(false));
 
-  // Mouse / pointer interaction
-  let isDragging = false;
+  // Mouse / multi-touch pointer interaction (drag + pinch-to-zoom)
+  const activePointers = new Map<number, ScreenPoint>();
   let dragDistance = 0;
-  let lastX = 0;
-  let lastY = 0;
+  let lastPinchDistance: number | null = null;
+  let lastPinchCenter: ScreenPoint | null = null;
+  let hadMultiTouch = false;
+
+  const getLocalPoint = (e: PointerEvent): ScreenPoint => {
+    const rect = canvas.getBoundingClientRect();
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+  };
 
   canvas.addEventListener('pointerdown', (e) => {
-    isDragging = true;
-    dragDistance = 0;
-    lastX = e.clientX;
-    lastY = e.clientY;
+    const pt = getLocalPoint(e);
+    activePointers.set(e.pointerId, pt);
     canvas.setPointerCapture(e.pointerId);
+
+    if (activePointers.size === 1) {
+      dragDistance = 0;
+      hadMultiTouch = false;
+      lastPinchDistance = null;
+      lastPinchCenter = null;
+    } else if (activePointers.size === 2) {
+      hadMultiTouch = true;
+      const [p1, p2] = Array.from(activePointers.values());
+      const metrics = getPinchMetrics(p1, p2);
+      lastPinchDistance = metrics.distance;
+      lastPinchCenter = { x: metrics.centerX, y: metrics.centerY };
+    }
   });
 
   canvas.addEventListener('pointermove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    const pt = getLocalPoint(e);
 
-    if (isDragging) {
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
-      dragDistance += Math.hypot(dx, dy);
-      lastX = e.clientX;
-      lastY = e.clientY;
-      camera.panByScreenDelta(dx, dy);
-    } else {
-      hovered = renderer.pickAtScreen(sx, sy, camera, viewWidth, viewHeight);
+    if (!activePointers.has(e.pointerId)) {
+      hovered = renderer.pickAtScreen(pt.x, pt.y, camera, viewWidth, viewHeight);
       canvas.style.cursor = hovered ? 'pointer' : 'grab';
+      return;
+    }
+
+    const prev = activePointers.get(e.pointerId)!;
+    activePointers.set(e.pointerId, pt);
+
+    if (activePointers.size === 1 && !hadMultiTouch) {
+      const dx = pt.x - prev.x;
+      const dy = pt.y - prev.y;
+      dragDistance += Math.hypot(dx, dy);
+      camera.panByScreenDelta(dx, dy);
+    } else if (activePointers.size >= 2) {
+      const [p1, p2] = Array.from(activePointers.values());
+      const metrics = getPinchMetrics(p1, p2);
+      if (lastPinchCenter) {
+        camera.panByScreenDelta(
+          metrics.centerX - lastPinchCenter.x,
+          metrics.centerY - lastPinchCenter.y
+        );
+      }
+      if (lastPinchDistance && lastPinchDistance > 8 && metrics.distance > 8) {
+        const factor = metrics.distance / lastPinchDistance;
+        camera.zoomAtScreenPoint(
+          factor,
+          metrics.centerX,
+          metrics.centerY,
+          viewWidth,
+          viewHeight
+        );
+      }
+      lastPinchDistance = metrics.distance;
+      lastPinchCenter = { x: metrics.centerX, y: metrics.centerY };
     }
   });
 
-  canvas.addEventListener('pointerup', (e) => {
-    if (!isDragging) return;
-    isDragging = false;
-    canvas.releasePointerCapture(e.pointerId);
-    if (dragDistance < 6) {
-      const rect = canvas.getBoundingClientRect();
-      const picked = renderer.pickAtScreen(
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        camera,
-        viewWidth,
-        viewHeight
-      );
-      selectTarget(picked);
+  const handlePointerEnd = (e: PointerEvent): void => {
+    if (!activePointers.has(e.pointerId)) return;
+    const pt = getLocalPoint(e);
+    activePointers.delete(e.pointerId);
+    if (canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
     }
-  });
+
+    if (activePointers.size === 0) {
+      if (!hadMultiTouch && dragDistance < 8) {
+        const picked = renderer.pickAtScreen(pt.x, pt.y, camera, viewWidth, viewHeight);
+        selectTarget(picked);
+      }
+      lastPinchDistance = null;
+      lastPinchCenter = null;
+      hadMultiTouch = false;
+    } else if (activePointers.size === 1) {
+      lastPinchDistance = null;
+      lastPinchCenter = null;
+    }
+  };
+
+  canvas.addEventListener('pointerup', handlePointerEnd);
+  canvas.addEventListener('pointercancel', handlePointerEnd);
 
   canvas.addEventListener(
     'wheel',

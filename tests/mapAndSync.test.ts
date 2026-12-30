@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
 import { applyPlayerClearings, generateBrazilMapGrid } from '../src/map/brazilMapData';
 import { DioramaCamera } from '../src/engine/camera';
+import { getPinchMetrics } from '../src/engine/touch';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
 import { sortContributorsByCommits } from '../src/ui/ranking';
 import { findCityInText, loadCities } from '../scripts/city-matcher.mjs';
@@ -210,5 +211,14 @@ describe('Mapa todo verde e desmatamento por jogador', () => {
 
     expect(recifeTile).toBe('cleared');
     expect(manausTile).toBe('forest');
+  });
+});
+
+describe('Suporte multi-touch mobile', () => {
+  it('calcula centro e distância de pinça entre dois dedos', () => {
+    const metrics = getPinchMetrics({ x: 100, y: 200 }, { x: 200, y: 200 });
+    expect(metrics.centerX).toBe(150);
+    expect(metrics.centerY).toBe(200);
+    expect(metrics.distance).toBe(100);
   });
 });
