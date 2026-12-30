@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-30T02:15:46.950Z",
+  "updatedAt": "2026-12-30T02:33:56.510Z",
   "repository": "carlospess0a/godot-br-community",
   "contributors": [
     {
@@ -9,8 +9,8 @@
       "cityId": "recife",
       "role": "Criador & Mantenedor",
       "bio": "Criador do Godot BR Community. Direto de Recife para o mapa em pixel art!",
-      "commits": 1,
-      "lastCommitMessage": "feat: initial Brasil Pixel Map open source game",
+      "commits": 8,
+      "lastCommitMessage": "[Recife] feat: add responsive mobile layout and multi-touch pinch zoom",
       "appearance": {
         "skin": "#f1c27d",
         "hair": "#2b1d14",
@@ -19,8 +19,8 @@
         "accent": "#facc15",
         "hat": "crown"
       },
-      "lastCommitHash": "46e7d5ed9373a34c1a52c079b8a1aafbd04ff6a7",
-      "lastCommitDate": "2026-12-29T23:15:45-03:00"
+      "lastCommitHash": "79275de85e648b9ad6c7fafa67084cb552782356",
+      "lastCommitDate": "2026-12-29T23:33:36-03:00"
     }
   ]
 }
