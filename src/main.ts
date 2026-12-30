@@ -2,6 +2,14 @@ import './styles.css';
 import { DioramaCamera } from './engine/camera';
 import { BrazilPixelRenderer } from './engine/renderer';
 import { getPinchMetrics, type ScreenPoint } from './engine/touch';
+import {
+  extractGithubLoginFromUser,
+  matchContributorForGithubLogin,
+  signInWithGithub,
+  signOutGithub,
+  supabase,
+  syncAuthenticatedProfile,
+} from './lib/supabase';
 import { generateBrazilMapGrid } from './map/brazilMapData';
 import { renderAvatarPreviewDataUrl } from './sprites/pixelSprites';
 import { renderInspector } from './ui/inspector';
@@ -25,6 +33,9 @@ async function bootstrap(): Promise<void> {
   const btnFit = document.getElementById('btn-fit')!;
   const btnZoomIn = document.getElementById('btn-zoom-in')!;
   const btnZoomOut = document.getElementById('btn-zoom-out')!;
+  const btnGithubLogin = document.getElementById('btn-github-login') as HTMLButtonElement;
+  const btnMyPlayer = document.getElementById('btn-my-player') as HTMLButtonElement;
+  const btnGithubLogout = document.getElementById('btn-github-logout') as HTMLButtonElement;
   const statContributors = document.getElementById('stat-contributors')!;
   const statCities = document.getElementById('stat-cities')!;
   const statCommits = document.getElementById('stat-commits')!;
@@ -280,6 +291,104 @@ async function bootstrap(): Promise<void> {
   btnZoomOut.addEventListener('click', () =>
     camera.zoomAtScreenPoint(0.8, viewWidth / 2, viewHeight / 2, viewWidth, viewHeight)
   );
+
+  // Supabase GitHub OAuth login vinculando ao personagem da main
+  let currentLoginContributor: ReturnType<typeof matchContributorForGithubLogin> = null;
+  let currentGithubLogin: string | null = null;
+
+  const focusLoggedPlayer = (): void => {
+    if (currentLoginContributor) {
+      const city = currentLoginContributor.cityId
+        ? cityById.get(currentLoginContributor.cityId) ?? null
+        : null;
+      if (city) {
+        const pos = renderer.getCityWorldPosition(city.id);
+        if (pos) camera.flyToWorldPoint(pos.wx, pos.wy, Math.max(camera.zoom, 2.45));
+      }
+      selectTarget({ kind: 'contributor', contributor: currentLoginContributor, city });
+      return;
+    }
+
+    if (currentGithubLogin) {
+      inspectorPanel.classList.remove('hidden');
+      inspectorContent.innerHTML = `
+        <div class="city-header">
+          <span class="tag">CONTA CONECTADA</span>
+          <h2 id="auth-handle-heading"></h2>
+        </div>
+        <p class="inspector-bio">
+          Você está logado com GitHub, mas ainda não possui commit na branch <code>main</code>.
+        </p>
+        <p class="pending-note">
+          Abra um Pull Request incluindo o nome da sua cidade no título para gerar seu personagem automaticamente no mapa!
+        </p>
+        <a
+          class="pixel-btn full-width link-btn"
+          href="https://github.com/carlospess0a/godot-br-community"
+          target="_blank"
+          rel="noreferrer"
+        >ABRIR REPOSITÓRIO</a>
+      `;
+      inspectorContent.querySelector('#auth-handle-heading')!.textContent = `@${currentGithubLogin}`;
+    }
+  };
+
+  const applyAuthSession = (session: Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session'], shouldFocus = false): void => {
+    currentGithubLogin = extractGithubLoginFromUser(session?.user ?? null);
+    currentLoginContributor = matchContributorForGithubLogin(currentGithubLogin, contributors);
+
+    if (currentGithubLogin) {
+      btnGithubLogin.classList.add('hidden');
+      btnMyPlayer.classList.remove('hidden');
+      btnGithubLogout.classList.remove('hidden');
+      btnMyPlayer.textContent = currentLoginContributor
+        ? `@${currentGithubLogin} ✓`
+        : `@${currentGithubLogin}`;
+      btnMyPlayer.title = currentLoginContributor
+        ? 'Ir para o meu personagem no mapa'
+        : 'Conta conectada (sem commit na main ainda)';
+      void syncAuthenticatedProfile(session);
+      if (shouldFocus) focusLoggedPlayer();
+    } else {
+      btnGithubLogin.classList.remove('hidden');
+      btnMyPlayer.classList.add('hidden');
+      btnGithubLogout.classList.add('hidden');
+    }
+  };
+
+  btnGithubLogin.addEventListener('click', async () => {
+    btnGithubLogin.disabled = true;
+    btnGithubLogin.textContent = 'CONECTANDO...';
+    const { error } = await signInWithGithub();
+    if (error) {
+      btnGithubLogin.disabled = false;
+      btnGithubLogin.textContent = 'ENTRAR GITHUB';
+      inspectorPanel.classList.remove('hidden');
+      inspectorContent.innerHTML = `
+        <div class="city-header">
+          <span class="tag">LOGIN GITHUB</span>
+          <h2>FALHA AO CONECTAR</h2>
+        </div>
+        <p id="auth-error-msg" class="pending-note"></p>
+      `;
+      inspectorContent.querySelector('#auth-error-msg')!.textContent = error.message;
+    }
+  });
+
+  btnMyPlayer.addEventListener('click', () => focusLoggedPlayer());
+
+  btnGithubLogout.addEventListener('click', async () => {
+    await signOutGithub();
+    applyAuthSession(null);
+  });
+
+  void supabase.auth.getSession().then(({ data }) => {
+    applyAuthSession(data.session, Boolean(data.session));
+  });
+
+  supabase.auth.onAuthStateChange((event, session) => {
+    applyAuthSession(session, event === 'SIGNED_IN');
+  });
 
   searchInput.addEventListener('input', () => {
     searchQuery = searchInput.value;

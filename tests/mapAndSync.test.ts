@@ -5,6 +5,10 @@ import { lonLatToGrid, pointInPolygon } from '../src/map/brazilGeo';
 import { applyPlayerClearings, generateBrazilMapGrid } from '../src/map/brazilMapData';
 import { DioramaCamera } from '../src/engine/camera';
 import { getPinchMetrics } from '../src/engine/touch';
+import {
+  extractGithubLoginFromUser,
+  matchContributorForGithubLogin,
+} from '../src/lib/supabase';
 import type { CitiesFile, Contributor, ContributorsFile } from '../src/types';
 import { sortContributorsByCommits } from '../src/ui/ranking';
 import { findCityInText, loadCities } from '../scripts/city-matcher.mjs';
@@ -233,5 +237,30 @@ describe('Suporte multi-touch mobile', () => {
     expect(metrics.centerX).toBe(150);
     expect(metrics.centerY).toBe(200);
     expect(metrics.distance).toBe(100);
+  });
+});
+
+describe('Autenticação GitHub via Supabase', () => {
+  it('extrai login do GitHub e vincula com personagem da main', () => {
+    const login = extractGithubLoginFromUser({
+      identities: [
+        {
+          id: '1',
+          user_id: 'u1',
+          identity_id: 'i1',
+          provider: 'github',
+          identity_data: { user_name: 'CarlosPess0a' },
+        },
+      ],
+      user_metadata: {},
+    });
+
+    expect(login).toBe('CarlosPess0a');
+
+    const raw = readFileSync(resolve(process.cwd(), 'public/data/contributors.json'), 'utf8');
+    const data = JSON.parse(raw) as ContributorsFile;
+    const matched = matchContributorForGithubLogin(login, data.contributors);
+    expect(matched?.id).toBe('carlospess0a');
+    expect(matchContributorForGithubLogin('semcommit', data.contributors)).toBeNull();
   });
 });

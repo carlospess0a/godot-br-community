@@ -160,6 +160,30 @@ body,
   margin-top: 12px;
 }
 
+.auth-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.github-btn {
+  background: #14532d;
+  border-color: #22c55e;
+  color: #f0fdf4;
+}
+
+.auth-user-btn {
+  background: #1e3a8a;
+  border-color: #38bdf8;
+  color: #e0f2fe;
+}
+
+.link-btn {
+  display: inline-block;
+  text-align: center;
+  text-decoration: none;
+}
+
 .stage-wrap {
   position: relative;
   flex: 1;
@@ -637,11 +661,12 @@ body,
 
   .hud-controls {
     width: 100%;
+    flex-wrap: wrap;
     gap: 6px;
   }
 
   #search-input {
-    flex: 1;
+    flex: 1 1 160px;
     width: auto;
     min-width: 0;
     font-size: 17px;
