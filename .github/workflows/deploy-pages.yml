@@ -33,6 +33,18 @@ jobs:
         run: |
           mkdir -p build/web
           godot --headless --verbose --export-release "Web" build/web/index.html
+      - name: Cache-bust index.pck with commit SHA
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          PACK_NAME="index.${SHORT_SHA}.pck"
+          mv build/web/index.pck "build/web/${PACK_NAME}"
+          node -e "
+            const fs = require('fs');
+            let html = fs.readFileSync('build/web/index.html', 'utf8');
+            html = html.replace('\"index.pck\"', JSON.stringify('${PACK_NAME}'));
+            html = html.replace('\"executable\":\"index\"', '\"executable\":\"index\",\"mainPack\":' + JSON.stringify('${PACK_NAME}'));
+            fs.writeFileSync('build/web/index.html', html, 'utf8');
+          "
       - uses: actions/upload-pages-artifact@v3
         with:
           path: build/web
