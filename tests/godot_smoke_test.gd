@@ -158,8 +158,26 @@ func _run_tests() -> void:
 	assert(inst.cities.size() >= 27, "Main._ready must load cities")
 	assert(inst.map_world.tiles.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS, "MapWorld must bake tiles")
 
+	# Verify weather classification & Open-Meteo batch parsing
+	var rain_info := WeatherService.classify_wmo(51, 1)
+	assert(str(rain_info["kind"]) == "rain" and str(rain_info["label"]) == "Garoa", "WMO 51 must classify as Garoa")
+	var sun_info := WeatherService.classify_wmo(0, 1)
+	assert(str(sun_info["kind"]) == "clear" and str(sun_info["label"]) == "Ensolarado", "WMO 0 day must classify as Ensolarado")
+	var storm_info := WeatherService.classify_wmo(95, 0)
+	assert(str(storm_info["kind"]) == "storm", "WMO 95 must classify as storm")
+	var parsed_w := WeatherService.parse_open_meteo_response(
+		[recife, brasilia],
+		[
+			{"current": {"temperature_2m": 29.6, "apparent_temperature": 32.9, "weather_code": 61, "is_day": 1, "precipitation": 1.4, "wind_speed_10m": 17.8}},
+			{"current": {"temperature_2m": 27.1, "apparent_temperature": 28.0, "weather_code": 0, "is_day": 1, "precipitation": 0.0, "wind_speed_10m": 6.2}},
+		]
+	)
+	assert(str(parsed_w["recife"]["kind"]) == "rain" and is_equal_approx(float(parsed_w["recife"]["temp_c"]), 29.6), "Recife weather parsed cleanly")
+	assert(str(parsed_w["brasilia"]["kind"]) == "clear", "Brasilia clear weather parsed cleanly")
+
 	# Verify welcome & settings panel UI opens cleanly for logged-in user
 	inst._current_github_login = "carlospess0a"
+	inst._on_weather_updated(parsed_w)
 	inst._open_settings_panel(true)
 	assert(inst._inspector_panel.visible and inst._active_selection_kind == "settings", "Settings panel must open on fresh login")
 	assert(inst._inspector_body.get_child_count() >= 6, "Settings panel must build name input and action buttons")

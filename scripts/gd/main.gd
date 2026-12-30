@@ -79,6 +79,8 @@ var _active_selection_kind := ""
 var _active_selection_id := ""
 var _mobile_search_open := false
 var _settings_is_welcome := false
+var weather_service: WeatherService
+var weather_by_city := {}
 
 
 func _ready() -> void:
@@ -86,6 +88,11 @@ func _ready() -> void:
 	_build_ui()
 	_sync_window_scale_to_css()
 	_refresh_world_and_ui()
+
+	weather_service = WeatherService.new()
+	add_child(weather_service)
+	weather_service.weather_updated.connect(_on_weather_updated)
+	weather_service.setup_cities(cities)
 
 	camera.world_tapped.connect(_on_world_tapped)
 	map_world.world_stats_updated.connect(_on_world_stats_updated)
@@ -1064,6 +1071,10 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 	elif not city.is_empty():
 		loc_txt = "%s - %s (%s)" % [str(city["name"]), str(city["state"]), str(city["region"])]
 	_add_meta_row("VIAGEM" if is_walking else "CIDADE", loc_txt)
+	if not is_walking and not city.is_empty():
+		var w: Dictionary = weather_by_city.get(str(city.get("id", "")), {})
+		if not w.is_empty():
+			_add_meta_row("CLIMA NA CIDADE", "%.1f°C • %s (ao vivo)" % [float(w.get("temp_c", 0.0)), str(w.get("label", ""))])
 	_add_meta_row("COMMITS", str(int(c.get("commits", 0))))
 	var last_msg := str(c.get("lastCommitMessage", ""))
 	if not last_msg.is_empty():
@@ -1112,6 +1123,40 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 	coords.add_theme_color_override("font_color", Color("#94a3b8"))
 	coords.add_theme_font_size_override("font_size", 12)
 	_inspector_body.add_child(coords)
+
+	var w: Dictionary = weather_by_city.get(city_id, {})
+	if not w.is_empty():
+		var w_kind := str(w.get("kind", "clear"))
+		var w_col := _weather_color(w_kind)
+		var w_panel := _make_panel(Color("#0b1320"), w_col.darkened(0.35), 1, 5, false)
+		_inspector_body.add_child(w_panel)
+		var w_margin := MarginContainer.new()
+		w_margin.add_theme_constant_override("margin_left", 10)
+		w_margin.add_theme_constant_override("margin_right", 10)
+		w_margin.add_theme_constant_override("margin_top", 6)
+		w_margin.add_theme_constant_override("margin_bottom", 6)
+		w_panel.add_child(w_margin)
+		var w_box := VBoxContainer.new()
+		w_box.add_theme_constant_override("separation", 2)
+		w_margin.add_child(w_box)
+
+		var w_head := Label.new()
+		w_head.text = "CLIMA AO VIVO  •  %.1f°C — %s" % [float(w.get("temp_c", 0.0)), str(w.get("label", ""))]
+		w_head.add_theme_color_override("font_color", w_col)
+		w_head.add_theme_font_size_override("font_size", 13)
+		w_head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		w_box.add_child(w_head)
+
+		var w_meta := Label.new()
+		w_meta.text = "Sensação %.1f°C  |  Vento %d km/h  |  Chuva %.1f mm" % [
+			float(w.get("feels_c", 0.0)),
+			roundi(float(w.get("wind_kmh", 0.0))),
+			float(w.get("precip_mm", 0.0)),
+		]
+		w_meta.add_theme_color_override("font_color", Color("#94a3b8"))
+		w_meta.add_theme_font_size_override("font_size", 11)
+		w_meta.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		w_box.add_child(w_meta)
 
 	if not _current_github_login.is_empty():
 		var now_unix := Time.get_unix_time_from_system()
@@ -1384,6 +1429,22 @@ func _on_profiles_loaded(_profiles: Array) -> void:
 
 func _on_github_contributors_loaded(_gh_contributors: Array) -> void:
 	_refresh_world_and_ui()
+
+
+func _on_weather_updated(data: Dictionary) -> void:
+	weather_by_city = data
+	map_world.set_weather(weather_by_city)
+	_refresh_open_inspector()
+
+
+static func _weather_color(kind: String) -> Color:
+	if kind == "rain":
+		return Color("#38bdf8")
+	if kind == "storm":
+		return Color("#f87171")
+	if kind == "fog" or kind == "cloudy":
+		return Color("#cbd5e1")
+	return Color("#fde047")
 
 
 func _on_realtime_status_changed(connected: bool) -> void:

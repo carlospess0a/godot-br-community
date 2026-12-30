@@ -25,6 +25,7 @@ var clouds: Array[Dictionary] = []
 var selected_kind := ""
 var selected_id := ""
 var search_query := ""
+var weather_by_city := {}
 var _time_sec := 0.0
 var _trail_rebake_accum := 0.0
 var _camera_zoom := 1.0
@@ -156,6 +157,11 @@ func setup_world(cities: Array, contributors: Array) -> Dictionary:
 	return clearing_stats
 
 
+func set_weather(data: Dictionary) -> void:
+	weather_by_city = data
+	queue_redraw()
+
+
 func _rebake_trails_and_emit(now_unix: float) -> void:
 	clearing_stats = BrazilMap.apply_player_clearings(tiles, _cities_ref, _contributors_ref, BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS, now_unix)
 	terrain_texture = BrazilMap.bake_terrain_texture(tiles)
@@ -188,6 +194,13 @@ func get_visible_city_labels() -> Array[Dictionary]:
 		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
 		if is_sel or has_members or matches or _camera_zoom >= 1.45:
 			var label := "%s (%d)" % [str(city["name"]), members.size()] if has_members else str(city["name"])
+			var w: Dictionary = weather_by_city.get(str(city["id"]), {})
+			if not w.is_empty():
+				var temp_i := roundi(float(w.get("temp_c", 0.0)))
+				if is_sel or _camera_zoom >= 1.85:
+					label = "%s • %d°C %s" % [label, temp_i, str(w.get("short", ""))]
+				else:
+					label = "%s • %d°C" % [label, temp_i]
 			var y_offset := -29.0 if has_members else -14.0
 			result.append({
 				"text": label,
@@ -292,6 +305,13 @@ func _draw() -> void:
 		var tex_size := tex.get_size()
 		draw_texture(tex, Vector2(roundf(pos.x - tex_size.x * 0.5), roundf(pos.y - tex_size.y + bounce)))
 
+	for idx in range(city_nodes.size()):
+		var cnode: Dictionary = city_nodes[idx]
+		var cid := str(cnode["city"]["id"])
+		var w: Dictionary = weather_by_city.get(cid, {})
+		if not w.is_empty():
+			_draw_city_weather(cnode["pos"], w, idx)
+
 	for c in clouds:
 		var cx := fmod(float(c["x"]) + _time_sec * float(c["speed"]), float(WORLD_W) + 60.0) - 30.0
 		var cy := float(c["y"])
@@ -317,3 +337,83 @@ func _draw_city_marker(pos: Vector2, is_capital: bool, has_contributors: bool, h
 	if is_capital:
 		draw_rect(Rect2(px + 3, py - 10, 1, 5), Color("#f8fafc"))
 		draw_rect(Rect2(px + 4, py - 10, 3, 2), Color("#22c55e") if has_contributors else Color("#eab308"))
+
+
+func _draw_city_weather(pos: Vector2, weather: Dictionary, seed_idx: int) -> void:
+	var px := roundf(pos.x)
+	var py := roundf(pos.y)
+	var kind := str(weather.get("kind", "clear"))
+	var wmo := int(weather.get("wmo", 0))
+	var is_day := int(weather.get("is_day", 1))
+
+	if kind == "clear":
+		if is_day == 1:
+			draw_rect(Rect2(px - 10, py - 10, 20, 18), Color(1.0, 0.92, 0.38, 0.10))
+			var sx := px + 8.0
+			var sy := py - 14.0
+			draw_rect(Rect2(sx - 1, sy - 1, 3, 3), Color("#fde047"))
+			draw_rect(Rect2(sx, sy, 1, 1), Color("#fef9c3"))
+			var pulse := int(floor(_time_sec * 2.5 + float(seed_idx))) % 2
+			if pulse == 0:
+				draw_rect(Rect2(sx, sy - 3, 1, 1), Color("#facc15"))
+				draw_rect(Rect2(sx, sy + 3, 1, 1), Color("#facc15"))
+				draw_rect(Rect2(sx - 3, sy, 1, 1), Color("#facc15"))
+				draw_rect(Rect2(sx + 3, sy, 1, 1), Color("#facc15"))
+			else:
+				draw_rect(Rect2(sx - 2, sy - 2, 1, 1), Color("#fef08a"))
+				draw_rect(Rect2(sx + 2, sy - 2, 1, 1), Color("#fef08a"))
+				draw_rect(Rect2(sx - 2, sy + 2, 1, 1), Color("#fef08a"))
+				draw_rect(Rect2(sx + 2, sy + 2, 1, 1), Color("#fef08a"))
+		else:
+			draw_rect(Rect2(px - 10, py - 10, 20, 18), Color(0.05, 0.09, 0.25, 0.20))
+			draw_rect(Rect2(px + 7, py - 14, 3, 3), Color("#e2e8f0"))
+			draw_rect(Rect2(px + 9, py - 14, 1, 2), Color("#0f172a"))
+			if int(floor(_time_sec * 2.0 + float(seed_idx))) % 2 == 0:
+				draw_rect(Rect2(px - 8, py - 12, 1, 1), Color("#fef08a"))
+		return
+
+	if kind == "cloudy":
+		var drift := roundf(sin(_time_sec * 0.9 + float(seed_idx)) * 2.0)
+		var main_col := Color("#94a3b8") if wmo == 3 else Color("#cbd5e1")
+		var top_col := Color("#cbd5e1") if wmo == 3 else Color("#f8fafc")
+		if wmo == 3:
+			draw_rect(Rect2(px - 10, py - 10, 20, 18), Color(0.06, 0.1, 0.18, 0.14))
+		draw_rect(Rect2(px - 6 + drift, py - 15, 12, 3), main_col)
+		draw_rect(Rect2(px - 4 + drift, py - 17, 7, 2), top_col)
+		return
+
+	if kind == "fog":
+		var drift := roundf(sin(_time_sec * 0.7 + float(seed_idx)) * 2.5)
+		var mist := Color(0.85, 0.92, 0.98, 0.36)
+		draw_rect(Rect2(px - 10 + drift, py - 7, 16, 2), mist)
+		draw_rect(Rect2(px - 7 - drift, py - 2, 18, 2), mist)
+		draw_rect(Rect2(px - 9 + drift * 0.5, py + 3, 14, 2), mist)
+		return
+
+	# Rain & Storm
+	var is_storm := (kind == "storm")
+	var heavy := is_storm or (wmo in [63, 65, 66, 67, 81, 82])
+	draw_rect(Rect2(px - 11, py - 10, 22, 18), Color(0.04, 0.08, 0.2, 0.30 if is_storm else 0.20))
+
+	var cloud_dark := Color("#334155") if is_storm else Color("#475569")
+	var cloud_top := Color("#475569") if is_storm else Color("#64748b")
+	draw_rect(Rect2(px - 7, py - 16, 14, 3), cloud_dark)
+	draw_rect(Rect2(px - 4, py - 18, 8, 2), cloud_top)
+
+	var drop_count := 8 if is_storm else (7 if heavy else 5)
+	for d in range(drop_count):
+		var phase := fmod(_time_sec * 24.0 + float(seed_idx * 5 + d * 4), 16.0)
+		var dx := px - 7.0 + float((d * 5 + seed_idx) % 14) - phase * 0.16
+		var dy := py - 12.0 + phase
+		var drop_col := Color("#60a5fa") if (d % 2 == 0) else Color("#93c5fd")
+		draw_rect(Rect2(roundf(dx), roundf(dy), 1.0, 2.5), drop_col)
+		if phase > 13.5:
+			draw_rect(Rect2(roundf(dx - 0.5), roundf(py - 12.0 + 15.5), 2.0, 1.0), Color("#bae6fd"))
+
+	if is_storm:
+		var flash_phase := fmod(_time_sec + float(seed_idx) * 1.37, 3.6)
+		if flash_phase < 0.14:
+			draw_rect(Rect2(px - 10, py - 10, 20, 18), Color(1.0, 0.98, 0.75, 0.20))
+			draw_rect(Rect2(px, py - 13, 1, 3), Color("#fef08a"))
+			draw_rect(Rect2(px - 1, py - 10, 3, 1), Color("#fef08a"))
+			draw_rect(Rect2(px + 1, py - 9, 1, 3), Color("#fef08a"))
