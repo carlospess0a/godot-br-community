@@ -46,7 +46,23 @@ const HAT_OVERLAYS := {
 }
 
 
+static var _texture_cache := {}
+
+
 static func create_character_texture(appearance: Dictionary, scale := 1, highlight := false) -> ImageTexture:
+	var cache_key := "%s|%s|%s|%s|%s|%s|%d|%s" % [
+		str(appearance.get("hair", "#2b1d14")),
+		str(appearance.get("skin", "#f1c27d")),
+		str(appearance.get("shirt", "#16a34a")),
+		str(appearance.get("accent", "#facc15")),
+		str(appearance.get("pants", "#1e3a8a")),
+		str(appearance.get("hat", "none")),
+		scale,
+		"1" if highlight else "0",
+	]
+	if _texture_cache.has(cache_key):
+		return _texture_cache[cache_key]
+
 	var w := 12
 	var h := CHARACTER_BASE.size()
 	var pad := 1 if highlight else 0
@@ -90,4 +106,6 @@ static func create_character_texture(appearance: Dictionary, scale := 1, highlig
 			var color: Color = palette.get(ch, Color.WHITE)
 			img.fill_rect(Rect2i((col + pad) * scale, (row + pad) * scale, scale, scale), color)
 
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	_texture_cache[cache_key] = tex
+	return tex

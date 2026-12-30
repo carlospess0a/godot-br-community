@@ -82,6 +82,16 @@ var _settings_is_welcome := false
 var weather_service: WeatherService
 var weather_by_city := {}
 
+var _labels_dirty := true
+var _last_cam_pos := Vector2(INF, INF)
+var _last_cam_zoom := -1.0
+var _last_vp_size := Vector2.ZERO
+var _travel_label_accum := 0.0
+var _cached_label_style: StyleBoxFlat
+var _rank_row_sb: StyleBoxFlat
+var _rank_row_hover_sb: StyleBoxFlat
+var _ranking_travel_rows: Array[Dictionary] = []
+
 
 func _ready() -> void:
 	_load_data()
@@ -135,7 +145,7 @@ func _sync_window_scale_to_css() -> void:
 
 
 func _process(delta: float) -> void:
-	_update_screen_city_labels()
+	_update_screen_city_labels(delta)
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
 		if _toast_timer <= 0.0:
@@ -194,6 +204,7 @@ func _refresh_world_and_ui() -> void:
 	_rebuild_ranking()
 	_rebuild_pending_dock()
 	_refresh_open_inspector()
+	_labels_dirty = true
 	call_deferred("_apply_responsive_layout")
 
 
@@ -326,7 +337,10 @@ func _build_ui() -> void:
 	_search_input = LineEdit.new()
 	_search_input.placeholder_text = "Buscar dev ou cidade..."
 	_search_input.custom_minimum_size = Vector2(180, 32)
-	_search_input.text_changed.connect(func(txt: String): map_world.search_query = txt)
+	_search_input.text_changed.connect(func(txt: String):
+		map_world.search_query = txt
+		_labels_dirty = true
+	)
 	_search_input.text_submitted.connect(_on_search_submitted)
 	_controls_flow.add_child(_search_input)
 
@@ -392,6 +406,7 @@ func _build_ui() -> void:
 	_mobile_search_input.text_changed.connect(func(txt: String):
 		map_world.search_query = txt
 		_search_input.text = txt
+		_labels_dirty = true
 	)
 	_mobile_search_input.text_submitted.connect(func(txt: String):
 		_on_search_submitted(txt)
@@ -777,28 +792,47 @@ func _apply_responsive_layout() -> void:
 		_pending_panel.size = Vector2(292, 94)
 
 
-func _update_screen_city_labels() -> void:
+func _update_screen_city_labels(delta := 0.0) -> void:
+	var vp_size := get_viewport_rect().size
+	var cam_pos := camera.position
+	var cam_zoom := camera.zoom.x
+	var cam_changed := cam_pos != _last_cam_pos or cam_zoom != _last_cam_zoom or vp_size != _last_vp_size
+	if map_world.has_active_trails:
+		_travel_label_accum += delta
+		if _travel_label_accum >= 0.25:
+			_travel_label_accum = 0.0
+			_labels_dirty = true
+	if not cam_changed and not _labels_dirty:
+		return
+
+	_last_cam_pos = cam_pos
+	_last_cam_zoom = cam_zoom
+	_last_vp_size = vp_size
+	_labels_dirty = false
+
+	if _cached_label_style == null:
+		_cached_label_style = StyleBoxFlat.new()
+		_cached_label_style.bg_color = Color(0.05, 0.08, 0.14, 0.9)
+		_cached_label_style.border_color = Color("#334155")
+		_cached_label_style.set_border_width_all(1)
+		_cached_label_style.set_corner_radius_all(3)
+		_cached_label_style.content_margin_left = 6
+		_cached_label_style.content_margin_right = 6
+		_cached_label_style.content_margin_top = 2
+		_cached_label_style.content_margin_bottom = 2
+
 	var labels := map_world.get_visible_city_labels()
 	while _city_label_pool.size() < labels.size():
 		var lbl := Label.new()
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		lbl.add_theme_font_size_override("font_size", 12)
-		var bg := StyleBoxFlat.new()
-		bg.bg_color = Color(0.05, 0.08, 0.14, 0.9)
-		bg.border_color = Color("#334155")
-		bg.set_border_width_all(1)
-		bg.set_corner_radius_all(3)
-		bg.content_margin_left = 6
-		bg.content_margin_right = 6
-		bg.content_margin_top = 2
-		bg.content_margin_bottom = 2
-		lbl.add_theme_stylebox_override("normal", bg)
+		lbl.add_theme_stylebox_override("normal", _cached_label_style)
 		_city_labels_overlay.add_child(lbl)
 		_city_label_pool.append(lbl)
 
-	var vp_half := get_viewport_rect().size * 0.5
-	var cam_pos := camera.position
-	var cam_zoom := camera.zoom.x
+	var vp_half := vp_size * 0.5
+	const COL_HL := Color("#fde047")
+	const COL_PLAIN := Color("#f8fafc")
 	for i in range(_city_label_pool.size()):
 		var lbl := _city_label_pool[i]
 		if i >= labels.size():
@@ -806,16 +840,33 @@ func _update_screen_city_labels() -> void:
 			continue
 		var item := labels[i]
 		lbl.visible = true
-		lbl.text = str(item["text"])
-		lbl.add_theme_color_override("font_color", Color("#fde047") if bool(item["has_members"]) or bool(item["is_selected"]) else Color("#f8fafc"))
+		var txt := str(item["text"])
+		var is_hl := bool(item["has_members"]) or bool(item["is_selected"])
+		var text_changed := lbl.text != txt
+		if text_changed:
+			lbl.text = txt
+		if not lbl.has_meta("hl") or bool(lbl.get_meta("hl")) != is_hl:
+			lbl.set_meta("hl", is_hl)
+			lbl.add_theme_color_override("font_color", COL_HL if is_hl else COL_PLAIN)
+		var sz: Vector2
+		if text_changed or not lbl.has_meta("sz"):
+			sz = lbl.get_combined_minimum_size()
+			lbl.set_meta("sz", sz)
+		else:
+			sz = lbl.get_meta("sz")
 		var screen_pos: Vector2 = ((item["world_pos"] as Vector2) - cam_pos) * cam_zoom + vp_half
-		var sz := lbl.get_combined_minimum_size()
 		lbl.position = Vector2(roundf(screen_pos.x - sz.x * 0.5), roundf(screen_pos.y - sz.y))
 
 
 func _rebuild_ranking() -> void:
 	for child in _ranking_list.get_children():
+		_ranking_list.remove_child(child)
 		child.queue_free()
+	_ranking_travel_rows.clear()
+
+	if _rank_row_sb == null:
+		_rank_row_sb = _make_btn_style(Color("#0b1320"), Color("#1e293b"), 4)
+		_rank_row_hover_sb = _make_btn_style(Color("#131f33"), Color("#facc15"), 4)
 
 	var ranked := sort_contributors_by_commits(contributors)
 	var now_unix := Time.get_unix_time_from_system()
@@ -833,12 +884,10 @@ func _rebuild_ranking() -> void:
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		row_btn.custom_minimum_size = Vector2(0, 48)
-		var sb := _make_btn_style(Color("#0b1320"), Color("#1e293b"), 4)
-		var sb_hover := _make_btn_style(Color("#131f33"), Color("#facc15"), 4)
-		row_btn.add_theme_stylebox_override("normal", sb)
-		row_btn.add_theme_stylebox_override("hover", sb_hover)
-		row_btn.add_theme_stylebox_override("pressed", sb_hover)
-		row_btn.add_theme_stylebox_override("focus", sb_hover)
+		row_btn.add_theme_stylebox_override("normal", _rank_row_sb)
+		row_btn.add_theme_stylebox_override("hover", _rank_row_hover_sb)
+		row_btn.add_theme_stylebox_override("pressed", _rank_row_hover_sb)
+		row_btn.add_theme_stylebox_override("focus", _rank_row_hover_sb)
 		row_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 
 		var hbox := HBoxContainer.new()
@@ -881,6 +930,8 @@ func _rebuild_ranking() -> void:
 		c_lbl.add_theme_color_override("font_color", Color("#facc15") if bool(tstate["is_traveling"]) else Color("#94a3b8"))
 		c_lbl.add_theme_font_size_override("font_size", 12)
 		info.add_child(c_lbl)
+		if bool(tstate["is_traveling"]):
+			_ranking_travel_rows.append({"label": c_lbl, "contributor": c})
 
 		var cnt_lbl := Label.new()
 		cnt_lbl.text = " %d " % int(c.get("commits", 0))
@@ -943,6 +994,7 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 	_active_selection_id = str(c.get("id", ""))
 	map_world.selected_kind = "contributor"
 	map_world.selected_id = _active_selection_id
+	_labels_dirty = true
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
 	_show_contributor_inspector(c, city)
@@ -958,6 +1010,7 @@ func _select_city(city: Dictionary, members: Array) -> void:
 	_active_selection_id = str(city.get("id", ""))
 	map_world.selected_kind = "city"
 	map_world.selected_id = _active_selection_id
+	_labels_dirty = true
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
 	_show_city_inspector(city, members)
@@ -1014,6 +1067,7 @@ func _clear_selection() -> void:
 	_active_selection_id = ""
 	map_world.selected_kind = ""
 	map_world.selected_id = ""
+	_labels_dirty = true
 	_inspector_panel.visible = false
 	call_deferred("_apply_responsive_layout")
 
@@ -1435,6 +1489,7 @@ func _on_github_contributors_loaded(_gh_contributors: Array) -> void:
 func _on_weather_updated(data: Dictionary) -> void:
 	weather_by_city = data
 	map_world.set_weather(weather_by_city)
+	_labels_dirty = true
 	_refresh_open_inspector()
 
 
@@ -1476,8 +1531,16 @@ func _on_world_stats_updated(stats: Dictionary) -> void:
 	var pct := float(stats.get("cleared_percent", 0.0))
 	var cleared_tiles := int(stats.get("cleared_tiles", 0))
 	_clearing_label.text = "Área aberta: %.1f%% (%d tiles)" % [pct, cleared_tiles]
-	if _ranking_panel.visible:
-		_rebuild_ranking()
+	if _ranking_panel.visible and not _ranking_travel_rows.is_empty():
+		var now_unix := Time.get_unix_time_from_system()
+		for item in _ranking_travel_rows:
+			var lbl: Label = item["label"]
+			if not is_instance_valid(lbl):
+				continue
+			var tstate := BrazilMap.get_travel_state(item["contributor"], city_by_id, now_unix)
+			if bool(tstate["is_traveling"]):
+				var dest_c: Dictionary = city_by_id.get(str(tstate["to_city_id"]), {})
+				lbl.text = "Viajando -> %s (%s)" % [str(dest_c.get("name", "")), BrazilMap.format_duration(float(tstate["remaining_sec"]))]
 
 
 func _on_player_arrived(contributor_id: String, city_id: String) -> void:

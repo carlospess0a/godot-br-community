@@ -41,6 +41,8 @@ var _reconnect_timer := 0.0
 var _poll_timer := 0.0
 var _gh_poll_timer := 0.0
 var _refresh_timer := 0.0
+var _last_profiles_raw := ""
+var _last_gh_raw := ""
 
 
 func _ready() -> void:
@@ -482,10 +484,11 @@ func _on_profiles_fetched(_result: int, code: int, _headers: PackedStringArray, 
 	if code < 200 or code >= 300 or body.is_empty():
 		return
 	var text := body.get_string_from_utf8().strip_edges()
-	if text.is_empty():
+	if text.is_empty() or text == _last_profiles_raw:
 		return
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Array:
+		_last_profiles_raw = text
 		remote_profiles = parsed
 		profiles_loaded.emit(remote_profiles)
 
@@ -494,10 +497,11 @@ func _on_github_contributors_fetched(_result: int, code: int, _headers: PackedSt
 	if code < 200 or code >= 300 or body.is_empty():
 		return
 	var text := body.get_string_from_utf8().strip_edges()
-	if text.is_empty():
+	if text.is_empty() or text == _last_gh_raw:
 		return
 	var parsed: Variant = JSON.parse_string(text)
 	if parsed is Array:
+		_last_gh_raw = text
 		github_contributors = parsed
 		github_contributors_loaded.emit(github_contributors)
 

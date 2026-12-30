@@ -29,6 +29,11 @@ const COL_CLEARED_A := Color("#c79f62")
 const COL_CLEARED_B := Color("#b89054")
 const COL_SHORE_SHADOW := Color("#0f172a")
 
+static var _cached_grid_dims := Vector2i.ZERO
+static var _cached_base_tiles := PackedInt32Array()
+static var _cached_img_dims := Vector2i.ZERO
+static var _cached_base_image: Image = null
+
 
 static func _hash_2d(x: float, y: float) -> float:
 	var n := sin(x * 127.1 + y * 311.7) * 43758.5453123
@@ -154,25 +159,75 @@ static func get_travel_state(contributor: Dictionary, city_by_id: Dictionary, no
 	}
 
 
+static func get_base_grid(cols := MAP_COLS, rows := MAP_ROWS) -> PackedInt32Array:
+	if _cached_grid_dims == Vector2i(cols, rows) and _cached_base_tiles.size() == cols * rows:
+		return _cached_base_tiles.duplicate()
+	var grid := generate_grid(cols, rows)
+	_cached_grid_dims = Vector2i(cols, rows)
+	_cached_base_tiles = grid.duplicate()
+	return grid
+
+
 static func generate_grid(cols := MAP_COLS, rows := MAP_ROWS) -> PackedInt32Array:
 	var land_mask := PackedByteArray()
 	land_mask.resize(cols * rows)
 	var tiles := PackedInt32Array()
 	tiles.resize(cols * rows)
 
-	for y in range(rows):
-		for x in range(cols):
-			var ll := BrazilGeo.grid_to_lon_lat(float(x) + 0.5, float(y) + 0.5, cols, rows)
-			if BrazilGeo.point_in_polygon(ll.x, ll.y):
-				land_mask[y * cols + x] = 1
+	var n := BrazilGeo.BRAZIL_OUTLINE.size()
+	var inv_lon_span := float(cols) / (BrazilGeo.MAX_LON - BrazilGeo.MIN_LON)
+	var xs := PackedFloat64Array()
 
 	for y in range(rows):
+		var lat := BrazilGeo.MAX_LAT - ((float(y) + 0.5) / float(rows)) * (BrazilGeo.MAX_LAT - BrazilGeo.MIN_LAT)
+		xs.clear()
+		var j := n - 1
+		for i in range(n):
+			var vi := BrazilGeo.BRAZIL_OUTLINE[i]
+			var vj := BrazilGeo.BRAZIL_OUTLINE[j]
+			if (vi.y > lat) != (vj.y > lat):
+				var lon := ((vj.x - vi.x) * (lat - vi.y)) / (vj.y - vi.y + 1e-12) + vi.x
+				xs.append(lon)
+			j = i
+		xs.sort()
+		var row_offset := y * cols
+		var k := 0
+		while k + 1 < xs.size():
+			var gx_left := (xs[k] - BrazilGeo.MIN_LON) * inv_lon_span
+			var gx_right := (xs[k + 1] - BrazilGeo.MIN_LON) * inv_lon_span
+			var x_start := maxi(0, int(floor(gx_left - 0.5)) + 1)
+			var x_end := mini(cols - 1, int(ceil(gx_right - 0.5)) - 1)
+			for x in range(x_start, x_end + 1):
+				land_mask[row_offset + x] = 1
+			k += 2
+
+	var radius := 4
+	var r_sq := radius * radius + 1
+	for y in range(rows):
+		var row_offset := y * cols
 		for x in range(cols):
-			var idx := y * cols + x
+			var idx := row_offset + x
 			if land_mask[idx] == 1:
 				tiles[idx] = TileKind.FOREST
-			else:
-				tiles[idx] = TileKind.SHALLOW_OCEAN if _has_neighbor_land(land_mask, x, y, cols, rows, 4) else TileKind.DEEP_OCEAN
+				var is_coast := (
+					x == 0 or land_mask[idx - 1] == 0
+					or x == cols - 1 or land_mask[idx + 1] == 0
+					or y == 0 or land_mask[idx - cols] == 0
+					or y == rows - 1 or land_mask[idx + cols] == 0
+				)
+				if is_coast:
+					var ny_min := maxi(0, y - radius)
+					var ny_max := mini(rows - 1, y + radius)
+					var nx_min := maxi(0, x - radius)
+					var nx_max := mini(cols - 1, x + radius)
+					for ny in range(ny_min, ny_max + 1):
+						var dy := ny - y
+						var dy_sq := dy * dy
+						var nrow := ny * cols
+						for nx in range(nx_min, nx_max + 1):
+							var dx := nx - x
+							if dx * dx + dy_sq <= r_sq and land_mask[nrow + nx] == 0:
+								tiles[nrow + nx] = TileKind.SHALLOW_OCEAN
 
 	return tiles
 
@@ -309,7 +364,65 @@ static func apply_player_clearings(
 	}
 
 
+static func get_base_terrain_image(base_tiles: PackedInt32Array, cols := MAP_COLS, rows := MAP_ROWS, tile_size := TILE_SIZE) -> Image:
+	var dims := Vector2i(cols * tile_size, rows * tile_size)
+	if _cached_img_dims == dims and _cached_base_image != null:
+		return _cached_base_image.duplicate()
+	var img := _render_full_terrain_image(base_tiles, cols, rows, tile_size)
+	_cached_img_dims = dims
+	_cached_base_image = img.duplicate()
+	return img
+
+
+static func sync_terrain_image(
+	img: Image,
+	prev_tiles: PackedInt32Array,
+	next_tiles: PackedInt32Array,
+	cols := MAP_COLS,
+	rows := MAP_ROWS,
+	tile_size := TILE_SIZE
+) -> bool:
+	if prev_tiles.size() != next_tiles.size():
+		var full := _render_full_terrain_image(next_tiles, cols, rows, tile_size)
+		img.blit_rect(full, Rect2i(0, 0, full.get_width(), full.get_height()), Vector2i.ZERO)
+		return true
+
+	var changed := false
+	for idx in range(next_tiles.size()):
+		if prev_tiles[idx] == next_tiles[idx]:
+			continue
+		changed = true
+		var x := idx % cols
+		var y := idx / cols
+		bake_tile_patch(img, next_tiles, x, y, cols, rows, tile_size)
+	return changed
+
+
+static func bake_tile_patch(img: Image, tiles: PackedInt32Array, x: int, y: int, cols := MAP_COLS, rows := MAP_ROWS, tile_size := TILE_SIZE) -> void:
+	var idx := y * cols + x
+	var tile := tiles[idx]
+	var checker := (x + y) % 2 == 0
+	var color := _tile_color(tile, checker)
+	img.fill_rect(Rect2i(x * tile_size, y * tile_size, tile_size, tile_size), color)
+
+	if tile >= TileKind.FOREST and y + 1 < rows:
+		var below := tiles[(y + 1) * cols + x]
+		if below == TileKind.DEEP_OCEAN or below == TileKind.SHALLOW_OCEAN:
+			img.fill_rect(Rect2i(x * tile_size, (y + 1) * tile_size - 2, tile_size, 2), COL_SHORE_SHADOW)
+
+	if x > 0 and x < cols - 1 and y > 0 and y < rows - 1 and (x % 2 == 1) and (y % 2 == 1):
+		var seed := absf(sin(float(x) * 78.233 + float(y) * 45.164))
+		if tile == TileKind.FOREST and seed > 0.34:
+			_draw_forest_tree(img, x * tile_size, y * tile_size, seed)
+		elif tile == TileKind.CLEARED_EDGE and seed > 0.45:
+			_draw_stump(img, x * tile_size, y * tile_size)
+
+
 static func bake_terrain_texture(tiles: PackedInt32Array, cols := MAP_COLS, rows := MAP_ROWS, tile_size := TILE_SIZE) -> ImageTexture:
+	return ImageTexture.create_from_image(_render_full_terrain_image(tiles, cols, rows, tile_size))
+
+
+static func _render_full_terrain_image(tiles: PackedInt32Array, cols := MAP_COLS, rows := MAP_ROWS, tile_size := TILE_SIZE) -> Image:
 	var img := Image.create(cols * tile_size, rows * tile_size, false, Image.FORMAT_RGBA8)
 
 	for y in range(rows):
@@ -334,7 +447,7 @@ static func bake_terrain_texture(tiles: PackedInt32Array, cols := MAP_COLS, rows
 			elif tile == TileKind.CLEARED_EDGE and seed > 0.45:
 				_draw_stump(img, x * tile_size, y * tile_size)
 
-	return ImageTexture.create_from_image(img)
+	return img
 
 
 static func _tile_color(tile: int, checker: bool) -> Color:

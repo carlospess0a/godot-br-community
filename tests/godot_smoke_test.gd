@@ -184,5 +184,20 @@ func _run_tests() -> void:
 	assert(inst._inspector_panel.visible and inst._active_selection_kind == "settings", "Settings panel must open on fresh login")
 	assert(inst._inspector_body.get_child_count() >= 6, "Settings panel must build name input and action buttons")
 
+	# Verify caching & incremental terrain sync speed
+	var tex_a := PixelSprites.create_character_texture(contributors[0].get("appearance", {}), 1, false)
+	var tex_b := PixelSprites.create_character_texture(contributors[0].get("appearance", {}), 1, false)
+	assert(tex_a == tex_b, "PixelSprites must return cached ImageTexture instance")
+
+	var t0 := Time.get_ticks_msec()
+	var cached_grid := BrazilMap.get_base_grid()
+	var t1 := Time.get_ticks_msec()
+	assert(cached_grid.size() == BrazilMap.MAP_COLS * BrazilMap.MAP_ROWS, "Cached grid size must match 320x320")
+	var unchanged := BrazilMap.sync_terrain_image(inst.map_world._terrain_image, inst.map_world.tiles, inst.map_world.tiles)
+	assert(not unchanged, "Unchanged tiles must skip Image pixel writes")
+	inst.map_world.setup_world(cities, contributors)
+	var t2 := Time.get_ticks_msec()
+	print("Perf smoke: get_base_grid=%dms, incremental setup_world=%dms" % [t1 - t0, t2 - t1])
+
 	print("ALL GODOT SMOKE TESTS PASSED!")
 	quit(0)
