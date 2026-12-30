@@ -7,6 +7,7 @@ signal profiles_loaded(profiles: Array)
 signal github_contributors_loaded(gh_contributors: Array)
 signal realtime_status_changed(connected: bool)
 signal city_saved(city_id: String)
+signal travel_started(city_id: String, duration_sec: float)
 
 const SUPABASE_URL := "https://ynyyusjtacnhfumknrmu.supabase.co"
 const SUPABASE_REALTIME_URL := "wss://ynyyusjtacnhfumknrmu.supabase.co/realtime/v1/websocket"
@@ -107,7 +108,7 @@ func fetch_all_profiles() -> void:
 		return
 	if _http_profiles.get_http_client_status() != HTTPClient.STATUS_DISCONNECTED:
 		return
-	var url := "%s/rest/v1/player_profiles?select=id,github_username,city_id,avatar_url,last_seen_at" % SUPABASE_URL
+	var url := "%s/rest/v1/player_profiles?select=id,github_username,city_id,avatar_url,last_seen_at,travel_from_x,travel_from_y,travel_to_city_id,travel_started_at,travel_arrives_at" % SUPABASE_URL
 	var headers := PackedStringArray([
 		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
 	])
@@ -150,6 +151,9 @@ func update_my_city(city_id: String) -> void:
 		"id": user_id,
 		"github_username": current_github_login,
 		"city_id": city_id,
+		"travel_to_city_id": null,
+		"travel_started_at": null,
+		"travel_arrives_at": null,
 		"avatar_url": avatar_url,
 		"last_seen_at": now_iso,
 		"updated_at": now_iso,
@@ -171,6 +175,97 @@ func update_my_city(city_id: String) -> void:
 			auth_error.emit("Não foi possível salvar cidade (HTTP %d)." % code)
 	)
 	req.request(url, headers, HTTPClient.METHOD_POST, body)
+
+
+func start_travel_to_city(from_world: Vector2, dest_city_id: String, to_world: Vector2, current_city_id := "") -> void:
+	var access_token := str(current_session.get("access_token", ""))
+	var user: Dictionary = current_session.get("user", {})
+	var user_id := str(user.get("id", ""))
+	if access_token.is_empty() or user_id.is_empty() or current_github_login.is_empty():
+		auth_error.emit("Entre com GitHub primeiro para viajar.")
+		return
+
+	var now_unix := Time.get_unix_time_from_system()
+	var duration_sec := BrazilMap.compute_travel_duration_sec(from_world, to_world)
+	var start_iso := BrazilMap.format_unix_iso_utc(now_unix)
+	var arrives_iso := BrazilMap.format_unix_iso_utc(now_unix + duration_sec)
+
+	var meta: Dictionary = user.get("user_metadata", {})
+	var avatar_url: Variant = meta.get("avatar_url", null)
+
+	var payload_dict := {
+		"id": user_id,
+		"github_username": current_github_login,
+		"avatar_url": avatar_url,
+		"travel_from_x": from_world.x,
+		"travel_from_y": from_world.y,
+		"travel_to_city_id": dest_city_id,
+		"travel_started_at": start_iso,
+		"travel_arrives_at": arrives_iso,
+		"last_seen_at": start_iso,
+		"updated_at": start_iso,
+	}
+	if not current_city_id.is_empty():
+		payload_dict["city_id"] = current_city_id
+
+	var url := "%s/rest/v1/player_profiles?on_conflict=id" % SUPABASE_URL
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+		"Authorization: Bearer " + access_token,
+		"Prefer: resolution=merge-duplicates,return=representation",
+	])
+
+	var req := HTTPRequest.new()
+	req.accept_gzip = false
+	add_child(req)
+	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
+		req.queue_free()
+		if code >= 200 and code < 300:
+			var text := resp_body.get_string_from_utf8().strip_edges()
+			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
+			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
+				_upsert_local_profile(parsed[0])
+			travel_started.emit(dest_city_id, duration_sec)
+			fetch_all_profiles()
+		else:
+			auth_error.emit("Não foi possível iniciar viagem (HTTP %d)." % code)
+	)
+	req.request(url, headers, HTTPClient.METHOD_POST, JSON.stringify(payload_dict))
+
+
+func finalize_arrived_city(dest_city_id: String) -> void:
+	var access_token := str(current_session.get("access_token", ""))
+	var user: Dictionary = current_session.get("user", {})
+	var user_id := str(user.get("id", ""))
+	if access_token.is_empty() or user_id.is_empty():
+		return
+
+	var now_iso := BrazilMap.format_unix_iso_utc(Time.get_unix_time_from_system())
+	var url := "%s/rest/v1/player_profiles?id=eq.%s" % [SUPABASE_URL, user_id.uri_encode()]
+	var headers := PackedStringArray([
+		"Content-Type: application/json",
+		"apikey: " + SUPABASE_PUBLISHABLE_KEY,
+		"Authorization: Bearer " + access_token,
+		"Prefer: return=representation",
+	])
+	var body := JSON.stringify({
+		"city_id": dest_city_id,
+		"last_seen_at": now_iso,
+		"updated_at": now_iso,
+	})
+	var req := HTTPRequest.new()
+	req.accept_gzip = false
+	add_child(req)
+	req.request_completed.connect(func(_r: int, code: int, _h: PackedStringArray, resp_body: PackedByteArray):
+		req.queue_free()
+		if code >= 200 and code < 300:
+			var text := resp_body.get_string_from_utf8().strip_edges()
+			var parsed: Variant = JSON.parse_string(text) if not text.is_empty() else null
+			if parsed is Array and parsed.size() > 0 and parsed[0] is Dictionary:
+				_upsert_local_profile(parsed[0])
+	)
+	req.request(url, headers, HTTPClient.METHOD_PATCH, body)
 
 
 static func extract_github_login(user: Dictionary) -> String:
@@ -268,8 +363,9 @@ static func merge_contributors_with_profiles(
 		if existing_idx >= 0:
 			if not city_str.is_empty():
 				merged[existing_idx]["cityId"] = city_str
+			_apply_travel_fields(merged[existing_idx], prof)
 		else:
-			merged.append({
+			var new_entry := {
 				"id": gh_login.to_lower(),
 				"name": gh_login,
 				"github": gh_login,
@@ -278,9 +374,22 @@ static func merge_contributors_with_profiles(
 				"bio": "Conectado via GitHub! Escolha uma cidade no mapa.",
 				"commits": 0,
 				"appearance": generate_appearance_from_seed(gh_login),
-			})
+			}
+			_apply_travel_fields(new_entry, prof)
+			merged.append(new_entry)
 
 	return merged
+
+
+static func _apply_travel_fields(target: Dictionary, prof: Dictionary) -> void:
+	var to_cid = prof.get("travel_to_city_id", null)
+	if to_cid == null or str(to_cid).strip_edges().is_empty():
+		return
+	target["travelFromX"] = prof.get("travel_from_x", null)
+	target["travelFromY"] = prof.get("travel_from_y", null)
+	target["travelToCityId"] = str(to_cid).strip_edges()
+	target["travelStartedAt"] = str(prof.get("travel_started_at", ""))
+	target["travelArrivesAt"] = str(prof.get("travel_arrives_at", ""))
 
 
 static func _find_index_by_login(list: Array, login: String) -> int:

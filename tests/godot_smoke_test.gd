@@ -76,6 +76,67 @@ func _run_tests() -> void:
 	assert(int(commit_merged.get("commits", 0)) == 5, "Expected new GitHub committer added automatically")
 	assert(bot_merged.is_empty(), "Expected bot accounts to be excluded")
 
+	# Distance-based travel duration & temporary regrowing trail tests
+	var salvador := {}
+	var sp := {}
+	for c in cities:
+		if str(c["id"]) == "salvador":
+			salvador = c
+		elif str(c["id"]) == "sao-paulo":
+			sp = c
+
+	var recife_w := BrazilGeo.lon_lat_to_grid(float(recife["lon"]), float(recife["lat"]), BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS) * float(BrazilMap.TILE_SIZE)
+	var salvador_w := BrazilGeo.lon_lat_to_grid(float(salvador["lon"]), float(salvador["lat"]), BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS) * float(BrazilMap.TILE_SIZE)
+	var sp_w := BrazilGeo.lon_lat_to_grid(float(sp["lon"]), float(sp["lat"]), BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS) * float(BrazilMap.TILE_SIZE)
+	var dur_salvador := BrazilMap.compute_travel_duration_sec(recife_w, salvador_w)
+	var dur_sp := BrazilMap.compute_travel_duration_sec(recife_w, sp_w)
+	assert(dur_salvador >= 120.0, "Recife -> Salvador should take multiple minutes")
+	assert(dur_sp > dur_salvador * 2.0, "Recife -> Sao Paulo should take longer than Recife -> Salvador")
+
+	var base_unix := 1798620000.0
+	var parsed_u := BrazilMap.parse_iso_unix("2026-12-30T11:52:11.123456+00:00")
+	assert(parsed_u > 1700000000.0, "Must parse Postgres timestamptz with fractional seconds")
+
+	# Simulate travel from Recife to Brasilia (long inland forest path)
+	var brasilia := {}
+	for c in cities:
+		if str(c["id"]) == "brasilia":
+			brasilia = c
+	var bsb_w := BrazilGeo.lon_lat_to_grid(float(brasilia["lon"]), float(brasilia["lat"]), BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS) * float(BrazilMap.TILE_SIZE)
+	var trip_dur := BrazilMap.compute_travel_duration_sec(recife_w, bsb_w)
+	var start_iso := BrazilMap.format_unix_iso_utc(base_unix)
+	var arrives_iso := BrazilMap.format_unix_iso_utc(base_unix + trip_dur)
+	var traveler := [{
+		"id": "walker",
+		"name": "Walker",
+		"cityId": "recife",
+		"commits": 1,
+		"appearance": {},
+		"travelFromX": recife_w.x,
+		"travelFromY": recife_w.y,
+		"travelToCityId": "brasilia",
+		"travelStartedAt": start_iso,
+		"travelArrivesAt": arrives_iso,
+	}]
+
+	var mid_tiles := BrazilMap.generate_grid()
+	var mid_stats := BrazilMap.apply_player_clearings(mid_tiles, cities, traveler, BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS, base_unix + trip_dur * 0.5)
+	assert(bool(mid_stats["has_active_trails"]), "Active trail expected mid-trip")
+	var recent_pt := recife_w.lerp(bsb_w, 0.45) / float(BrazilMap.TILE_SIZE)
+	var quarter_pt := recife_w.lerp(bsb_w, 0.25) / float(BrazilMap.TILE_SIZE)
+	var three_quarter_pt := recife_w.lerp(bsb_w, 0.75) / float(BrazilMap.TILE_SIZE)
+	assert(mid_tiles[int(recent_pt.y) * BrazilMap.MAP_COLS + int(recent_pt.x)] == BrazilMap.TileKind.CLEARED, "Recently walked 45% point must be deforested")
+	var q_kind: int = mid_tiles[int(quarter_pt.y) * BrazilMap.MAP_COLS + int(quarter_pt.x)]
+	assert(q_kind == BrazilMap.TileKind.CLEARED or q_kind == BrazilMap.TileKind.CLEARED_EDGE, "Earlier walked 25% point must be deforested or regrowing")
+	assert(mid_tiles[int(three_quarter_pt.y) * BrazilMap.MAP_COLS + int(three_quarter_pt.x)] == BrazilMap.TileKind.FOREST, "Unwalked 75% point must still be green forest")
+
+	# After full regrowth window past arrival, walked interior trail regrows back to FOREST
+	var regrown_tiles := BrazilMap.generate_grid()
+	var regrown_stats := BrazilMap.apply_player_clearings(regrown_tiles, cities, traveler, BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS, base_unix + trip_dur + BrazilMap.TRAIL_REGROW_SECONDS + 5.0)
+	assert(not bool(regrown_stats["has_active_trails"]), "Trail should be fully regrown")
+	var midpoint_pt := recife_w.lerp(bsb_w, 0.5) / float(BrazilMap.TILE_SIZE)
+	assert(regrown_tiles[int(midpoint_pt.y) * BrazilMap.MAP_COLS + int(midpoint_pt.x)] == BrazilMap.TileKind.FOREST, "Interior trail must regrow to green forest")
+
 	# Instantiate Main scene and verify scripts + ready ran cleanly
 	var main_scene := load("res://scenes/main.tscn") as PackedScene
 	assert(main_scene != null, "main.tscn must load cleanly")

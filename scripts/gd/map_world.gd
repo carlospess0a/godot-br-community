@@ -1,6 +1,9 @@
 class_name MapWorld
 extends Node2D
 
+signal world_stats_updated(stats: Dictionary)
+signal player_arrived(contributor_id: String, city_id: String)
+
 const WORLD_W := BrazilMap.MAP_COLS * BrazilMap.TILE_SIZE
 const WORLD_H := BrazilMap.MAP_ROWS * BrazilMap.TILE_SIZE
 
@@ -8,6 +11,12 @@ var tiles := PackedInt32Array()
 var terrain_texture: ImageTexture = null
 var _ocean_tile_texture: ImageTexture = null
 var clearing_stats := {}
+var has_active_trails := false
+
+var _cities_ref: Array = []
+var _contributors_ref: Array = []
+var _city_by_id := {}
+var _was_traveling := {}
 
 var city_nodes: Array[Dictionary] = []
 var contributor_nodes: Array[Dictionary] = []
@@ -17,6 +26,7 @@ var selected_kind := ""
 var selected_id := ""
 var search_query := ""
 var _time_sec := 0.0
+var _trail_rebake_accum := 0.0
 var _camera_zoom := 1.0
 
 
@@ -42,23 +52,59 @@ func _process(delta: float) -> void:
 	var cam := get_viewport().get_camera_2d()
 	if cam != null:
 		_camera_zoom = cam.zoom.x
+
+	if has_active_trails:
+		var now_unix := Time.get_unix_time_from_system()
+		for node in contributor_nodes:
+			var tstate := BrazilMap.get_travel_state(node["contributor"], _city_by_id, now_unix)
+			node["travel"] = tstate
+			if bool(tstate["is_traveling"]):
+				node["pos"] = tstate["current_pos"]
+			elif _was_traveling.get(str(node["contributor"].get("id", "")), false):
+				var cid := str(node["contributor"].get("id", ""))
+				_was_traveling[cid] = false
+				player_arrived.emit(cid, str(tstate["effective_city_id"]))
+
+		_trail_rebake_accum += delta
+		if _trail_rebake_accum >= 1.0:
+			_trail_rebake_accum = 0.0
+			_rebake_trails_and_emit(now_unix)
+
 	queue_redraw()
 
 
 func setup_world(cities: Array, contributors: Array) -> Dictionary:
+	_cities_ref = cities
+	_contributors_ref = contributors
+	_city_by_id.clear()
+	for c in cities:
+		_city_by_id[str(c["id"])] = c
+
 	tiles = BrazilMap.generate_grid()
-	clearing_stats = BrazilMap.apply_player_clearings(tiles, cities, contributors)
+	var now_unix := Time.get_unix_time_from_system()
+	clearing_stats = BrazilMap.apply_player_clearings(tiles, cities, contributors, BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS, now_unix)
 	terrain_texture = BrazilMap.bake_terrain_texture(tiles)
+	has_active_trails = bool(clearing_stats.get("has_active_trails", false))
+	_trail_rebake_accum = 0.0
 
 	var by_city := {}
+	var travelers: Array[Dictionary] = []
+
 	for c in contributors:
-		var cid = c.get("cityId", null)
-		if cid == null:
+		var cid_key := str(c.get("id", ""))
+		var tstate := BrazilMap.get_travel_state(c, _city_by_id, now_unix)
+		_was_traveling[cid_key] = bool(tstate["is_traveling"])
+
+		if bool(tstate["is_traveling"]):
+			travelers.append({"contributor": c, "travel": tstate})
 			continue
-		var key := str(cid)
-		if not by_city.has(key):
-			by_city[key] = []
-		by_city[key].append(c)
+
+		var eff_cid := str(tstate["effective_city_id"])
+		if eff_cid.is_empty() or not _city_by_id.has(eff_cid):
+			continue
+		if not by_city.has(eff_cid):
+			by_city[eff_cid] = []
+		by_city[eff_cid].append({"contributor": c, "travel": tstate})
 
 	city_nodes.clear()
 	contributor_nodes.clear()
@@ -66,35 +112,67 @@ func setup_world(cities: Array, contributors: Array) -> Dictionary:
 	for city in cities:
 		var gpos := BrazilGeo.lon_lat_to_grid(float(city["lon"]), float(city["lat"]), BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS)
 		var world_pos := gpos * float(BrazilMap.TILE_SIZE)
-		var members: Array = by_city.get(str(city["id"]), [])
+		var entries: Array = by_city.get(str(city["id"]), [])
+		var members := []
+		for e in entries:
+			members.append(e["contributor"])
+
 		city_nodes.append({
 			"city": city,
 			"pos": world_pos,
 			"contributors": members,
 		})
 
-		var count := members.size()
+		var count := entries.size()
 		for idx in range(count):
 			var angle := -PI * 0.5 if count == 1 else (float(idx) / float(count)) * TAU - PI * 0.5
 			var radius := 10.0 if count == 1 else 14.0 + float(idx / 6) * 8.0
 			var cpos := world_pos + Vector2(cos(angle) * radius, sin(angle) * radius + 4.0)
-			var contrib: Dictionary = members[idx]
+			var contrib: Dictionary = entries[idx]["contributor"]
 			contributor_nodes.append({
 				"contributor": contrib,
 				"city": city,
 				"pos": cpos,
+				"travel": entries[idx]["travel"],
 				"tex": PixelSprites.create_character_texture(contrib.get("appearance", {}), 1, false),
 				"tex_hl": PixelSprites.create_character_texture(contrib.get("appearance", {}), 1, true),
 			})
+
+	for tr in travelers:
+		var contrib: Dictionary = tr["contributor"]
+		var tstate: Dictionary = tr["travel"]
+		var dest_city: Dictionary = _city_by_id.get(str(tstate["to_city_id"]), {})
+		contributor_nodes.append({
+			"contributor": contrib,
+			"city": dest_city,
+			"pos": tstate["current_pos"],
+			"travel": tstate,
+			"tex": PixelSprites.create_character_texture(contrib.get("appearance", {}), 1, false),
+			"tex_hl": PixelSprites.create_character_texture(contrib.get("appearance", {}), 1, true),
+		})
 
 	contributor_nodes.sort_custom(func(a, b): return a["pos"].y < b["pos"].y)
 	queue_redraw()
 	return clearing_stats
 
 
+func _rebake_trails_and_emit(now_unix: float) -> void:
+	clearing_stats = BrazilMap.apply_player_clearings(tiles, _cities_ref, _contributors_ref, BrazilMap.MAP_COLS, BrazilMap.MAP_ROWS, now_unix)
+	terrain_texture = BrazilMap.bake_terrain_texture(tiles)
+	has_active_trails = bool(clearing_stats.get("has_active_trails", false))
+	world_stats_updated.emit(clearing_stats)
+
+
 func get_city_world_position(city_id: String) -> Vector2:
 	for node in city_nodes:
 		if str(node["city"]["id"]) == city_id:
+			return node["pos"]
+	return Vector2(-1, -1)
+
+
+func get_contributor_world_position(contributor_id: String) -> Vector2:
+	for node in contributor_nodes:
+		if str(node["contributor"].get("id", "")) == contributor_id:
 			return node["pos"]
 	return Vector2(-1, -1)
 
@@ -117,6 +195,23 @@ func get_visible_city_labels() -> Array[Dictionary]:
 				"has_members": has_members,
 				"is_selected": is_sel or matches,
 			})
+
+	# Traveling player badges
+	for node in contributor_nodes:
+		var tstate: Dictionary = node.get("travel", {})
+		if not bool(tstate.get("is_traveling", false)):
+			continue
+		var contrib: Dictionary = node["contributor"]
+		var dest_city: Dictionary = node.get("city", {})
+		var rem := BrazilMap.format_duration(float(tstate.get("remaining_sec", 0.0)))
+		var dest_name := str(dest_city.get("name", ""))
+		result.append({
+			"text": "%s -> %s (%s)" % [str(contrib.get("name", "")), dest_name, rem],
+			"world_pos": (node["pos"] as Vector2) + Vector2(0.0, -20.0),
+			"has_members": true,
+			"is_selected": true,
+		})
+
 	return result
 
 
@@ -138,7 +233,6 @@ func pick_at_world_pos(world_pos: Vector2) -> Dictionary:
 
 
 func _draw() -> void:
-	# Seamless tiled deep-ocean backdrop beyond the baked 1280x1280 grid
 	if _ocean_tile_texture != null:
 		draw_texture_rect(_ocean_tile_texture, Rect2(-1600, -1600, WORLD_W + 3200, WORLD_H + 3200), true)
 	else:
@@ -159,6 +253,14 @@ func _draw() -> void:
 
 	var q := search_query.strip_edges().to_lower()
 
+	# Planned path ahead for active travelers
+	for node in contributor_nodes:
+		var tstate: Dictionary = node.get("travel", {})
+		if bool(tstate.get("is_traveling", false)):
+			var cur_pos: Vector2 = node["pos"]
+			var dest_pos: Vector2 = tstate["to_pos"]
+			draw_dashed_line(cur_pos, dest_pos, Color(0.98, 0.8, 0.08, 0.65), 1.5, 4.0)
+
 	for node in city_nodes:
 		var city: Dictionary = node["city"]
 		var pos: Vector2 = node["pos"]
@@ -167,17 +269,24 @@ func _draw() -> void:
 		var matches := not q.is_empty() and (str(city["name"]).to_lower().contains(q) or str(city["state"]).to_lower().contains(q))
 		_draw_city_marker(pos, bool(city.get("isCapital", false)), has_members, is_sel or matches)
 
-	var anim_frame := int(floor(_time_sec * 2.2))
-	for node in contributor_nodes:
+	var idle_frame := int(floor(_time_sec * 2.2))
+	var walk_frame := int(floor(_time_sec * 6.0))
+	var sorted_nodes := contributor_nodes.duplicate()
+	sorted_nodes.sort_custom(func(a, b): return a["pos"].y < b["pos"].y)
+
+	for node in sorted_nodes:
 		var contrib: Dictionary = node["contributor"]
 		var pos: Vector2 = node["pos"]
+		var tstate: Dictionary = node.get("travel", {})
+		var is_walking := bool(tstate.get("is_traveling", false))
 		var cname := str(contrib.get("name", ""))
 		var cgh := str(contrib.get("github", ""))
 		var is_sel := selected_kind == "contributor" and selected_id == str(contrib["id"])
 		var matches := not q.is_empty() and (cname.to_lower().contains(q) or cgh.to_lower().contains(q))
-		var hl := is_sel or matches
+		var hl := is_sel or matches or is_walking
 		var tex: Texture2D = node["tex_hl"] if hl else node["tex"]
-		var bounce := -1.0 if ((anim_frame + cname.length()) % 2 == 1) else 0.0
+		var frame := walk_frame if is_walking else (idle_frame + cname.length())
+		var bounce := -1.5 if (is_walking and frame % 2 == 1) else (-1.0 if (not is_walking and frame % 2 == 1) else 0.0)
 
 		draw_rect(Rect2(pos.x - 4, pos.y - 1, 8, 2), Color(0.04, 0.05, 0.09, 0.35))
 		var tex_size := tex.get_size()

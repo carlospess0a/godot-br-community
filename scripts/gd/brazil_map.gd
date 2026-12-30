@@ -13,6 +13,10 @@ const MAP_COLS := 160
 const MAP_ROWS := 160
 const TILE_SIZE := 8
 
+const SECONDS_PER_TILE := 10.0
+const MIN_TRAVEL_SECONDS := 30.0
+const TRAIL_REGROW_SECONDS := 180.0
+
 const COL_DEEP_A := Color("#0d2b45")
 const COL_DEEP_B := Color("#103554")
 const COL_SHALLOW_A := Color("#1d5b8c")
@@ -29,6 +33,125 @@ const COL_SHORE_SHADOW := Color("#0f172a")
 static func _hash_2d(x: float, y: float) -> float:
 	var n := sin(x * 127.1 + y * 311.7) * 43758.5453123
 	return n - floor(n)
+
+
+static func compute_travel_duration_sec(from_world: Vector2, to_world: Vector2) -> float:
+	var tiles_dist := from_world.distance_to(to_world) / float(TILE_SIZE)
+	return maxf(MIN_TRAVEL_SECONDS, tiles_dist * SECONDS_PER_TILE)
+
+
+static func format_duration(seconds: float) -> String:
+	var total := maxi(0, ceili(seconds))
+	var mins := total / 60
+	var secs := total % 60
+	if mins > 0:
+		return "%dm %02ds" % [mins, secs]
+	return "%ds" % secs
+
+
+static func parse_iso_unix(iso_str: String) -> float:
+	var s := iso_str.strip_edges()
+	if s.is_empty():
+		return 0.0
+
+	var tz_offset_sec := 0
+	if s.ends_with("Z"):
+		s = s.substr(0, s.length() - 1)
+	else:
+		var plus_idx := s.rfind("+")
+		var minus_idx := s.rfind("-")
+		var tz_idx := maxi(plus_idx, minus_idx)
+		if tz_idx > 10:
+			var tz_part := s.substr(tz_idx)
+			s = s.substr(0, tz_idx)
+			var sign_dir := 1 if tz_part.begins_with("+") else -1
+			var hhmm := tz_part.substr(1).split(":")
+			if hhmm.size() >= 2:
+				tz_offset_sec = sign_dir * (int(hhmm[0]) * 3600 + int(hhmm[1]) * 60)
+
+	var dot_idx := s.find(".")
+	if dot_idx != -1:
+		s = s.substr(0, dot_idx)
+
+	var base_unix := Time.get_unix_time_from_datetime_string(s)
+	if base_unix <= 0:
+		return 0.0
+	return float(base_unix - tz_offset_sec)
+
+
+static func format_unix_iso_utc(unix_sec: float) -> String:
+	var dt := Time.get_datetime_dict_from_unix_time(int(roundf(unix_sec)))
+	return "%04d-%02d-%02dT%02d:%02d:%02dZ" % [
+		int(dt["year"]),
+		int(dt["month"]),
+		int(dt["day"]),
+		int(dt["hour"]),
+		int(dt["minute"]),
+		int(dt["second"]),
+	]
+
+
+static func get_travel_state(contributor: Dictionary, city_by_id: Dictionary, now_unix: float) -> Dictionary:
+	var base_cid = contributor.get("cityId", null)
+	var base_city_id := str(base_cid) if base_cid != null else ""
+
+	var to_cid = contributor.get("travelToCityId", null)
+	var to_city_id := str(to_cid) if to_cid != null else ""
+	var start_unix := parse_iso_unix(str(contributor.get("travelStartedAt", "")))
+	var arrives_unix := parse_iso_unix(str(contributor.get("travelArrivesAt", "")))
+
+	var has_trip := (
+		not to_city_id.is_empty()
+		and city_by_id.has(to_city_id)
+		and start_unix > 0.0
+		and arrives_unix > start_unix
+	)
+
+	if not has_trip:
+		var static_pos := Vector2(-1.0, -1.0)
+		if not base_city_id.is_empty() and city_by_id.has(base_city_id):
+			var c: Dictionary = city_by_id[base_city_id]
+			static_pos = BrazilGeo.lon_lat_to_grid(float(c["lon"]), float(c["lat"]), MAP_COLS, MAP_ROWS) * float(TILE_SIZE)
+		return {
+			"is_traveling": false,
+			"has_recent_trail": false,
+			"effective_city_id": base_city_id,
+			"current_pos": static_pos,
+			"from_pos": static_pos,
+			"to_pos": static_pos,
+			"to_city_id": "",
+			"start_unix": 0.0,
+			"arrives_unix": 0.0,
+			"remaining_sec": 0.0,
+			"progress": 1.0,
+		}
+
+	var dest_city: Dictionary = city_by_id[to_city_id]
+	var to_pos := BrazilGeo.lon_lat_to_grid(float(dest_city["lon"]), float(dest_city["lat"]), MAP_COLS, MAP_ROWS) * float(TILE_SIZE)
+	var fx := float(contributor.get("travelFromX", to_pos.x))
+	var fy := float(contributor.get("travelFromY", to_pos.y))
+	var from_pos := Vector2(fx, fy)
+
+	var duration := maxf(1.0, arrives_unix - start_unix)
+	var progress := clampf((now_unix - start_unix) / duration, 0.0, 1.0)
+	var is_traveling := now_unix < arrives_unix
+	var has_recent_trail := now_unix < (arrives_unix + TRAIL_REGROW_SECONDS)
+	var current_pos := from_pos.lerp(to_pos, progress)
+	var effective_city_id := base_city_id if is_traveling else to_city_id
+
+	return {
+		"is_traveling": is_traveling,
+		"has_recent_trail": has_recent_trail,
+		"effective_city_id": effective_city_id,
+		"current_pos": current_pos,
+		"from_pos": from_pos,
+		"to_pos": to_pos,
+		"to_city_id": to_city_id,
+		"start_unix": start_unix,
+		"arrives_unix": arrives_unix,
+		"remaining_sec": maxf(0.0, arrives_unix - now_unix),
+		"progress": progress,
+	}
 
 
 static func generate_grid(cols := MAP_COLS, rows := MAP_ROWS) -> PackedInt32Array:
@@ -59,22 +182,31 @@ static func apply_player_clearings(
 	cities: Array,
 	contributors: Array,
 	cols := MAP_COLS,
-	rows := MAP_ROWS
+	rows := MAP_ROWS,
+	now_unix := -1.0
 ) -> Dictionary:
+	if now_unix < 0.0:
+		now_unix = Time.get_unix_time_from_system()
+
 	var city_by_id := {}
 	for city in cities:
 		city_by_id[str(city.get("id", ""))] = city
 
 	var city_stats := {}
+	var active_trails: Array[Dictionary] = []
+
 	for contributor in contributors:
-		var cid = contributor.get("cityId", null)
-		if cid == null or not city_by_id.has(str(cid)):
+		var tstate := get_travel_state(contributor, city_by_id, now_unix)
+		if bool(tstate["has_recent_trail"]):
+			active_trails.append(tstate)
+
+		var eff_cid := str(tstate["effective_city_id"])
+		if eff_cid.is_empty() or not city_by_id.has(eff_cid):
 			continue
-		var key := str(cid)
-		if not city_stats.has(key):
-			city_stats[key] = {"count": 0, "commits": 0}
-		city_stats[key]["count"] += 1
-		city_stats[key]["commits"] += int(contributor.get("commits", 1))
+		if not city_stats.has(eff_cid):
+			city_stats[eff_cid] = {"count": 0, "commits": 0}
+		city_stats[eff_cid]["count"] += 1
+		city_stats[eff_cid]["commits"] += int(contributor.get("commits", 1))
 
 	var clearings: Array[Dictionary] = []
 	for key in city_stats.keys():
@@ -89,6 +221,7 @@ static func apply_player_clearings(
 	var total_land := 0
 	var cleared_tiles := 0
 
+	# 1. Reset land tiles and apply permanent city clearings
 	for y in range(rows):
 		for x in range(cols):
 			var idx := y * cols + x
@@ -109,14 +242,61 @@ static func apply_player_clearings(
 					next_tile = TileKind.CLEARED_EDGE
 
 			tiles[idx] = next_tile
-			if next_tile == TileKind.CLEARED or next_tile == TileKind.CLEARED_EDGE:
-				cleared_tiles += 1
+
+	# 2. Carve temporary regrowing travel trails
+	for tr in active_trails:
+		var a := (tr["from_pos"] as Vector2) / float(TILE_SIZE)
+		var b := (tr["to_pos"] as Vector2) / float(TILE_SIZE)
+		var start_u := float(tr["start_unix"])
+		var end_u := float(tr["arrives_unix"])
+		var duration := maxf(1.0, end_u - start_u)
+		var walked_prog := float(tr["progress"])
+
+		var ab := b - a
+		var ab_len_sq := ab.length_squared()
+		var min_x := maxi(0, floori(minf(a.x, b.x)) - 3)
+		var max_x := mini(cols - 1, ceili(maxf(a.x, b.x)) + 3)
+		var min_y := maxi(0, floori(minf(a.y, b.y)) - 3)
+		var max_y := mini(rows - 1, ceili(maxf(a.y, b.y)) + 3)
+
+		for y in range(min_y, max_y + 1):
+			for x in range(min_x, max_x + 1):
+				var idx := y * cols + x
+				var tile := tiles[idx]
+				if tile == TileKind.DEEP_OCEAN or tile == TileKind.SHALLOW_OCEAN:
+					continue
+
+				var p := Vector2(float(x) + 0.5, float(y) + 0.5)
+				var proj_t := 0.0 if ab_len_sq <= 0.0001 else clampf((p - a).dot(ab) / ab_len_sq, 0.0, 1.0)
+				if proj_t > walked_prog:
+					continue
+
+				var closest := a + ab * proj_t
+				var wobble := (_hash_2d(float(x) * 1.3, float(y) * 1.3) - 0.5) * 0.45
+				var dist_tiles := p.distance_to(closest) + wobble
+				if dist_tiles > 1.35:
+					continue
+
+				var cleared_at := start_u + proj_t * duration
+				var age := now_unix - cleared_at
+				if age < 0.0 or age >= TRAIL_REGROW_SECONDS:
+					continue
+
+				if age < TRAIL_REGROW_SECONDS * 0.72 and dist_tiles <= 1.05:
+					tiles[idx] = TileKind.CLEARED
+				elif tiles[idx] == TileKind.FOREST:
+					tiles[idx] = TileKind.CLEARED_EDGE
+
+	for i in range(tiles.size()):
+		if tiles[i] == TileKind.CLEARED or tiles[i] == TileKind.CLEARED_EDGE:
+			cleared_tiles += 1
 
 	var percent := (float(cleared_tiles) / float(total_land)) * 100.0 if total_land > 0 else 0.0
 	return {
 		"total_land_tiles": total_land,
 		"cleared_tiles": cleared_tiles,
 		"cleared_percent": percent,
+		"has_active_trails": active_trails.size() > 0,
 	}
 
 

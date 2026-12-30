@@ -85,12 +85,15 @@ func _ready() -> void:
 	_refresh_world_and_ui()
 
 	camera.world_tapped.connect(_on_world_tapped)
+	map_world.world_stats_updated.connect(_on_world_stats_updated)
+	map_world.player_arrived.connect(_on_player_arrived)
 	supabase.session_changed.connect(_on_supabase_session_changed)
 	supabase.auth_error.connect(_on_supabase_auth_error)
 	supabase.profiles_loaded.connect(_on_profiles_loaded)
 	supabase.github_contributors_loaded.connect(_on_github_contributors_loaded)
 	supabase.realtime_status_changed.connect(_on_realtime_status_changed)
 	supabase.city_saved.connect(_on_city_saved)
+	supabase.travel_started.connect(_on_travel_started)
 	get_viewport().size_changed.connect(_on_viewport_resized)
 	_apply_responsive_layout()
 	_ranking_panel.visible = not _is_mobile_layout()
@@ -154,10 +157,12 @@ func _refresh_world_and_ui() -> void:
 
 	var occupied := {}
 	var total_commits := 0
+	var now_unix := Time.get_unix_time_from_system()
 	for c in contributors:
-		var cid = c.get("cityId", null)
-		if cid != null and city_by_id.has(str(cid)):
-			occupied[str(cid)] = true
+		var tstate := BrazilMap.get_travel_state(c, city_by_id, now_unix)
+		var eff_cid := str(tstate["effective_city_id"])
+		if not eff_cid.is_empty() and city_by_id.has(eff_cid):
+			occupied[eff_cid] = true
 		total_commits += int(c.get("commits", 0))
 
 	_stat_players_val.text = str(contributors.size())
@@ -786,12 +791,17 @@ func _rebuild_ranking() -> void:
 		child.queue_free()
 
 	var ranked := sort_contributors_by_commits(contributors)
+	var now_unix := Time.get_unix_time_from_system()
 	for idx in range(ranked.size()):
 		var c: Dictionary = ranked[idx]
 		var pos := idx + 1
-		var cid = c.get("cityId", null)
-		var city: Dictionary = city_by_id.get(str(cid), {}) if cid != null else {}
+		var tstate := BrazilMap.get_travel_state(c, city_by_id, now_unix)
+		var eff_cid := str(tstate["effective_city_id"])
+		var city: Dictionary = city_by_id.get(eff_cid, {}) if not eff_cid.is_empty() else {}
 		var city_lbl := "%s - %s" % [str(city["name"]), str(city["state"])] if not city.is_empty() else "Sem cidade"
+		if bool(tstate["is_traveling"]):
+			var dest_c: Dictionary = city_by_id.get(str(tstate["to_city_id"]), {})
+			city_lbl = "Viajando -> %s (%s)" % [str(dest_c.get("name", "")), BrazilMap.format_duration(float(tstate["remaining_sec"]))]
 
 		var row_btn := Button.new()
 		row_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -841,7 +851,7 @@ func _rebuild_ranking() -> void:
 
 		var c_lbl := Label.new()
 		c_lbl.text = city_lbl
-		c_lbl.add_theme_color_override("font_color", Color("#94a3b8"))
+		c_lbl.add_theme_color_override("font_color", Color("#facc15") if bool(tstate["is_traveling"]) else Color("#94a3b8"))
 		c_lbl.add_theme_font_size_override("font_size", 12)
 		info.add_child(c_lbl)
 
@@ -909,7 +919,10 @@ func _select_contributor(c: Dictionary, city: Dictionary) -> void:
 	if _is_mobile_layout():
 		_ranking_panel.visible = false
 	_show_contributor_inspector(c, city)
-	if not city.is_empty():
+	var live_pos := map_world.get_contributor_world_position(_active_selection_id)
+	if live_pos.x >= 0.0:
+		_fly_camera_to_world_pos(live_pos, maxf(camera.zoom.x, 2.45))
+	elif not city.is_empty():
 		_fly_camera_to_city(str(city["id"]), maxf(camera.zoom.x, 2.45))
 
 
@@ -928,6 +941,10 @@ func _fly_camera_to_city(city_id: String, target_zoom: float) -> void:
 	var pos := map_world.get_city_world_position(city_id)
 	if pos.x < 0.0:
 		return
+	_fly_camera_to_world_pos(pos, target_zoom)
+
+
+func _fly_camera_to_world_pos(pos: Vector2, target_zoom: float) -> void:
 	var offset := Vector2.ZERO
 	if _is_mobile_layout() and _inspector_panel.visible:
 		var sheet_h := maxf(240.0, _inspector_panel.size.y)
@@ -943,18 +960,22 @@ func _refresh_open_inspector() -> void:
 		var members := _get_city_members(_active_selection_id)
 		_show_city_inspector(city, members)
 	elif _active_selection_kind == "contributor":
+		var now_unix := Time.get_unix_time_from_system()
 		for c in contributors:
 			if str(c.get("id", "")) == _active_selection_id:
-				var cid = c.get("cityId", null)
-				var city: Dictionary = city_by_id.get(str(cid), {}) if cid != null else {}
+				var tstate := BrazilMap.get_travel_state(c, city_by_id, now_unix)
+				var cid := str(tstate["to_city_id"]) if bool(tstate["is_traveling"]) else str(tstate["effective_city_id"])
+				var city: Dictionary = city_by_id.get(cid, {}) if not cid.is_empty() else {}
 				_show_contributor_inspector(c, city)
 				return
 
 
 func _get_city_members(city_id: String) -> Array:
 	var members := []
+	var now_unix := Time.get_unix_time_from_system()
 	for m in contributors:
-		if str(m.get("cityId", "")) == city_id:
+		var tstate := BrazilMap.get_travel_state(m, city_by_id, now_unix)
+		if not bool(tstate["is_traveling"]) and str(tstate["effective_city_id"]) == city_id:
 			members.append(m)
 	return members
 
@@ -1010,8 +1031,18 @@ func _show_contributor_inspector(c: Dictionary, city: Dictionary) -> void:
 		gh_btn.add_theme_color_override("font_color", Color("#38bdf8"))
 		info.add_child(gh_btn)
 
-	var loc_txt := "%s - %s (%s)" % [str(city["name"]), str(city["state"]), str(city["region"])] if not city.is_empty() else "Clique em uma cidade no mapa"
-	_add_meta_row("CIDADE", loc_txt)
+	var tstate := BrazilMap.get_travel_state(c, city_by_id, Time.get_unix_time_from_system())
+	var is_walking := bool(tstate["is_traveling"])
+	var loc_txt := "Clique em uma cidade no mapa"
+	if is_walking:
+		var dest_c: Dictionary = city_by_id.get(str(tstate["to_city_id"]), {})
+		loc_txt = "Viajando para %s (%s restantes)" % [
+			str(dest_c.get("name", "")),
+			BrazilMap.format_duration(float(tstate["remaining_sec"])),
+		]
+	elif not city.is_empty():
+		loc_txt = "%s - %s (%s)" % [str(city["name"]), str(city["state"]), str(city["region"])]
+	_add_meta_row("VIAGEM" if is_walking else "CIDADE", loc_txt)
 	_add_meta_row("COMMITS", str(int(c.get("commits", 0))))
 	var last_msg := str(c.get("lastCommitMessage", ""))
 	if not last_msg.is_empty():
@@ -1056,13 +1087,14 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 	_inspector_body.add_child(coords)
 
 	if not _current_github_login.is_empty():
-		var my_city_id := str(_current_login_contributor.get("cityId", ""))
-		if my_city_id == city_id:
-			var already_btn := _make_button("VOCÊ MORA AQUI", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
-			already_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
-			already_btn.disabled = true
-			_inspector_body.add_child(already_btn)
-		else:
+		var now_unix := Time.get_unix_time_from_system()
+		var my_tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, now_unix)
+		var is_walking := bool(my_tstate["is_traveling"])
+		var my_eff_city := str(my_tstate["effective_city_id"])
+		var my_pos: Vector2 = my_tstate["current_pos"]
+		var dest_pos := map_world.get_city_world_position(city_id)
+
+		if my_eff_city.is_empty() and not is_walking:
 			var claim_btn := _make_button("MORAR AQUI (AO VIVO)", Color("#15803d"), Color("#4ade80"), Color("#166534"))
 			claim_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 			claim_btn.pressed.connect(func():
@@ -1071,8 +1103,39 @@ func _show_city_inspector(city: Dictionary, members: Array) -> void:
 				supabase.update_my_city(city_id)
 			)
 			_inspector_body.add_child(claim_btn)
+		elif is_walking and str(my_tstate["to_city_id"]) == city_id:
+			var walking_btn := _make_button(
+				"EM VIAGEM PARA CÁ (%s)" % BrazilMap.format_duration(float(my_tstate["remaining_sec"])),
+				Color("#78350f"),
+				Color("#facc15"),
+				Color("#78350f")
+			)
+			walking_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+			walking_btn.disabled = true
+			_inspector_body.add_child(walking_btn)
+		elif not is_walking and my_eff_city == city_id:
+			var already_btn := _make_button("VOCÊ MORA AQUI", Color("#14532d"), Color("#22c55e"), Color("#14532d"))
+			already_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+			already_btn.disabled = true
+			_inspector_body.add_child(already_btn)
+		else:
+			var est_sec := BrazilMap.compute_travel_duration_sec(my_pos, dest_pos)
+			var est_lbl := BrazilMap.format_duration(est_sec)
+			var travel_btn := _make_button(
+				"VIAJAR PARA %s (~%s)" % [str(city.get("name", "")).to_upper(), est_lbl],
+				Color("#b45309"),
+				Color("#facc15"),
+				Color("#d97706")
+			)
+			travel_btn.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
+			travel_btn.pressed.connect(func():
+				travel_btn.disabled = true
+				travel_btn.text = "INICIANDO VIAGEM..."
+				supabase.start_travel_to_city(my_pos, city_id, dest_pos, my_eff_city)
+			)
+			_inspector_body.add_child(travel_btn)
 	else:
-		var login_hint := _make_button("ENTRAR GITHUB PARA MORAR AQUI", Color("#1e293b"), Color("#38bdf8"), Color("#1d4ed8"))
+		var login_hint := _make_button("ENTRAR GITHUB PARA VIAJAR", Color("#1e293b"), Color("#38bdf8"), Color("#1d4ed8"))
 		login_hint.custom_minimum_size = Vector2(0, 44 if _is_mobile_layout() else 36)
 		login_hint.pressed.connect(_on_github_login_pressed)
 		_inspector_body.add_child(login_hint)
@@ -1179,6 +1242,29 @@ func _on_city_saved(city_id: String) -> void:
 	_show_toast("Cidade definida para %s! Todos estão vendo ao vivo." % cname)
 
 
+func _on_travel_started(city_id: String, duration_sec: float) -> void:
+	var city: Dictionary = city_by_id.get(city_id, {})
+	var cname := str(city.get("name", city_id))
+	_show_toast("Viajando para %s (~%s)! Desmatando o caminho..." % [cname, BrazilMap.format_duration(duration_sec)])
+	_refresh_world_and_ui()
+
+
+func _on_world_stats_updated(stats: Dictionary) -> void:
+	var pct := float(stats.get("cleared_percent", 0.0))
+	var cleared_tiles := int(stats.get("cleared_tiles", 0))
+	_clearing_label.text = "Área aberta: %.1f%% (%d tiles)" % [pct, cleared_tiles]
+	if _ranking_panel.visible:
+		_rebuild_ranking()
+
+
+func _on_player_arrived(contributor_id: String, city_id: String) -> void:
+	if not _current_login_contributor.is_empty() and str(_current_login_contributor.get("id", "")) == contributor_id:
+		supabase.finalize_arrived_city(city_id)
+		var city: Dictionary = city_by_id.get(city_id, {})
+		_show_toast("Você chegou em %s!" % str(city.get("name", city_id)))
+	_refresh_world_and_ui()
+
+
 func _on_supabase_auth_error(msg: String) -> void:
 	_btn_github_login.disabled = false
 	_btn_github_login.text = "ENTRAR GITHUB"
@@ -1200,8 +1286,9 @@ func _on_supabase_auth_error(msg: String) -> void:
 
 func _focus_logged_player() -> void:
 	if not _current_login_contributor.is_empty():
-		var cid = _current_login_contributor.get("cityId", null)
-		var city: Dictionary = city_by_id.get(str(cid), {}) if cid != null else {}
+		var tstate := BrazilMap.get_travel_state(_current_login_contributor, city_by_id, Time.get_unix_time_from_system())
+		var cid := str(tstate["to_city_id"]) if bool(tstate["is_traveling"]) else str(tstate["effective_city_id"])
+		var city: Dictionary = city_by_id.get(cid, {}) if not cid.is_empty() else {}
 		_select_contributor(_current_login_contributor, city)
 		return
 	if not _current_github_login.is_empty():
